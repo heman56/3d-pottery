@@ -23,10 +23,20 @@ enum Finish: String, Codable, CaseIterable, Identifiable, Hashable {
         case .matte: "啞光"
         case .glossy: "亮釉"
         case .metallic: "金屬"
-        case .glass: "琉璃"
+        case .glass: "玻璃"
         case .glow: "發光"
         }
     }
+}
+
+/// 玻璃的設定。opacity：不透明度，0.08 幾乎全透明、0.85 接近不透明（畫面上的滑桿顯示的是「透明度」= 1 - opacity）。
+/// frosted：霧面，表面粗糙、反光柔和，像琉璃或磨砂玻璃；關掉是光滑的透明玻璃
+struct GlassStyle: Equatable {
+    var opacity: Float = 0.3
+    var frosted = false
+
+    static let minOpacity: Float = 0.08
+    static let maxOpacity: Float = 0.85
 }
 
 enum PotteryMaterial {
@@ -42,8 +52,10 @@ enum PotteryMaterial {
     }
 
     /// 依釉色（color）、質感（finish）做出材質。texture 是花紋或照片，會和 color 相乘。
+    /// 玻璃用 glass 的不透明度；opacityMask 是「彩繪玻璃」的不透明度貼圖（花紋的地方不透明、底透明），有的話取代單一的不透明度。
     /// PhysicallyBasedMaterial 是 struct，指定時會複製一份，所以下面每種質感都是在同一份基本設定上改幾個屬性
-    static func make(color: PlatformColor, finish: Finish, wireframe: Bool, texture: TextureResource?, normalMap: TextureResource? = nil, heat: Float = 0) -> any Material {
+    static func make(color: PlatformColor, finish: Finish, wireframe: Bool, texture: TextureResource?, normalMap: TextureResource? = nil, heat: Float = 0,
+                     glass: GlassStyle = GlassStyle(), opacityMask: TextureResource? = nil) -> any Material {
         #if targetEnvironment(simulator)
         // Intel 模擬器編譯光照材質會當機，改用不受光照影響的 UnlitMaterial，並用顏色與透明度做近似
         var material: UnlitMaterial
@@ -52,7 +64,7 @@ enum PotteryMaterial {
             material = UnlitMaterial(color: color)
         case .glass:
             material = UnlitMaterial(color: color)
-            material.blending = .transparent(opacity: .init(floatLiteral: 0.45))
+            material.blending = .transparent(opacity: .init(floatLiteral: glass.opacity))
         case .glow:
             material = UnlitMaterial(color: color.lightened(by: 0.45))
         }
@@ -80,6 +92,9 @@ enum PotteryMaterial {
         // 明確關掉自發光：RealityKit 換材質時，沒設的 emissive 會殘留上一個材質的值（發光切不回來）
         material.emissiveColor = .init(color: .black)
         material.emissiveIntensity = 0
+        // 同樣的理由，透明度與清漆也明確設回預設（從玻璃換回其他質感時，才不會還是半透明）
+        material.blending = .opaque
+        material.clearcoat = .init(floatLiteral: 0)
 
         switch finish {
         case .matte:
@@ -95,12 +110,17 @@ enum PotteryMaterial {
             material.metallic = .init(floatLiteral: 1)
             material.roughness = .init(floatLiteral: 0.28)
         case .glass:
-            // 琉璃：半透明加很光滑的表面
-            material.roughness = .init(floatLiteral: 0.08)
+            // 玻璃：半透明。光滑的玻璃粗糙度很低、加一層清漆，反光清楚；霧面的粗糙度高、不加清漆，反光模糊柔和。
+            // RealityKit 在 iPad 上不做折射，玻璃看起來像不像，主要靠環境光的反射與半透明
+            material.roughness = .init(floatLiteral: glass.frosted ? 0.5 : 0.03)
             material.specular = .init(floatLiteral: 1)
-            material.clearcoat = .init(floatLiteral: 1)
+            material.clearcoat = .init(floatLiteral: glass.frosted ? 0 : 1)
             material.clearcoatRoughness = .init(floatLiteral: 0.03)
-            material.blending = .transparent(opacity: .init(floatLiteral: 0.45))
+            if let opacityMask {
+                material.blending = .transparent(opacity: .init(scale: 1, texture: .init(opacityMask)))
+            } else {
+                material.blending = .transparent(opacity: .init(floatLiteral: glass.opacity))
+            }
         case .glow:
             // 發光釉：自己發光，花紋和照片也跟著亮
             material.roughness = .init(floatLiteral: 0.6)

@@ -4,7 +4,9 @@ import simd
 /// 把陶器匯出成 glTF 二進位（.glb），可以直接拖進 Blender。
 /// 單位公尺、Y 軸朝上、逆時針為正面，和畫面上的座標一致；外側、內壁、內底是三個材質（三個 primitive）。
 /// 材質對照：baseColor＝釉色×花紋貼圖，roughness／metallic 依質感，亮釉加 KHR_materials_clearcoat，
-/// 發光用 emissive，琉璃用 alphaMode BLEND，拉坯紋是 normalTexture。
+/// 發光用 emissive，拉坯紋是 normalTexture。
+/// 玻璃用 alphaMode BLEND（一般檢視器看得到半透明），再加上 KHR_materials_transmission／ior／volume：
+/// Blender 讀得懂這些，算圖時就是有折射的真玻璃（iPad 上的 RealityKit 做不到折射）。
 /// 和畫面不一樣的地方：glTF 的 v 軸朝下（貼圖左上是原點），所以 v 要換成 1 - v；顏色因子要轉成線性色彩空間
 @MainActor
 enum GLBExport {
@@ -13,9 +15,32 @@ enum GLBExport {
         var glaze: PotteryModel.Glaze
         var pattern: PotteryModel.Pattern
         var finish: Finish
+        var glass = GlassStyle()
         var ridges: Bool
         var ridgeSeed: UInt32 = 0
         var photo: UIImage?
+    }
+
+    /// 彩繪玻璃的顏色貼圖：花紋的顏色，加上不透明度當 alpha（和畫面上的不透明度貼圖相同）
+    static func stainedGlassImage(_ pattern: PotteryModel.Pattern, opacity: Float) -> CGImage? {
+        guard let color = PotteryScene.patternImage(pattern), let mask = PotteryScene.stainedGlassMask(pattern, opacity: opacity) else { return nil }
+        let width = mask.width, height = mask.height
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let maskContext = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = context.data, let maskData = maskContext.data else { return nil }
+        context.draw(color, in: CGRect(x: 0, y: 0, width: width, height: height))
+        maskContext.draw(mask, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        let alphas = maskData.bindMemory(to: UInt8.self, capacity: width * height)
+        for i in 0..<(width * height) {
+            let a = UInt16(alphas[i])
+            // 這個 CGContext 存的是「預乘 alpha」的顏色：RGB 要先乘上 alpha
+            for c in 0..<3 { pixels[4 * i + c] = UInt8(UInt16(pixels[4 * i + c]) * a / 255) }
+            pixels[4 * i + 3] = UInt8(a)
+        }
+        return context.makeImage()
     }
 
     static func make(_ input: Input) -> Data? {
@@ -38,7 +63,12 @@ enum GLBExport {
             return images.count - 1
         }
         let usePhoto = input.pattern == .photo && input.photo != nil
-        let colorImage = addImage(usePhoto ? input.photo.flatMap(PotteryScene.photoImage) : PotteryScene.patternImage(input.pattern))
+        let isGlass = input.finish == .glass
+        // 彩繪玻璃：程式畫的花紋把不透明度放進貼圖的 alpha（glTF 的 alpha = baseColorFactor 的 alpha × 貼圖的 alpha）
+        let stained = isGlass && !usePhoto && !input.pattern.isTexture
+        let colorImage = addImage(usePhoto ? input.photo.flatMap(PotteryScene.photoImage)
+                                  : stained ? stainedGlassImage(input.pattern, opacity: input.glass.opacity)
+                                  : PotteryScene.patternImage(input.pattern))
         let normalImage = input.ridges ? addImage(PotteryMaterial.ridgeNormalImage(seed: input.ridgeSeed)) : nil
         // textures: 0 = 顏色，1 = 法線（沒有的就不存在）
         var textures: [[String: Any]] = []
@@ -48,11 +78,12 @@ enum GLBExport {
 
         // 材質：0 外側、1 內壁、2 內底
         let glaze = input.glaze.color
-        let outerColor = usePhoto ? UIColor.white : glaze
-        let interiorColor = glaze.shaded(by: 0.5)
+        let outerColor = (usePhoto || input.pattern.isTexture) ? UIColor.white : glaze
+        let interiorColor = isGlass ? ((usePhoto || input.pattern.isTexture) ? UIColor.white : glaze) : glaze.shaded(by: 0.5)
         var extensionsUsed: Set<String> = []
         func material(name: String, color: UIColor, finish: Finish, colorTexture: Int?, normalTexture: Int?) -> [String: Any] {
-            var base: [String: Any] = ["baseColorFactor": linear(color, alpha: finish == .glass ? 0.45 : 1)]
+            let alpha = finish != .glass ? 1 : (colorTexture != nil && stained ? 1 : Double(input.glass.opacity))
+            var base: [String: Any] = ["baseColorFactor": linear(color, alpha: alpha)]
             if let colorTexture { base["baseColorTexture"] = ["index": colorTexture] }
             var roughness = 0.95, metallic = 0.0
             var result: [String: Any] = ["name": name]
@@ -65,9 +96,15 @@ enum GLBExport {
             case .metallic:
                 roughness = 0.28; metallic = 1
             case .glass:
-                roughness = 0.08
+                roughness = input.glass.frosted ? 0.5 : 0.03
                 result["alphaMode"] = "BLEND"
-                extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.03]
+                result["doubleSided"] = true
+                if !input.glass.frosted {
+                    extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.03]
+                }
+                extensions["KHR_materials_transmission"] = ["transmissionFactor": Double(1 - input.glass.opacity)]
+                extensions["KHR_materials_ior"] = ["ior": 1.5]
+                extensions["KHR_materials_volume"] = ["thicknessFactor": Double(input.spec.wallThickness)]
             case .glow:
                 roughness = 0.6
                 result["emissiveFactor"] = Array(linear(color, alpha: 1).prefix(3))
@@ -86,8 +123,8 @@ enum GLBExport {
         }
         let materials = [
             material(name: "Glaze", color: outerColor, finish: input.finish, colorTexture: colorTexture, normalTexture: normalTexture),
-            material(name: "Interior", color: interiorColor, finish: .matte, colorTexture: nil, normalTexture: normalTexture),
-            material(name: "InteriorFloor", color: interiorColor, finish: .matte, colorTexture: nil, normalTexture: nil),
+            material(name: "Interior", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: isGlass ? nil : normalTexture),
+            material(name: "InteriorFloor", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: nil),
         ]
 
         // 依材質把三角形分組，每組一個 primitive

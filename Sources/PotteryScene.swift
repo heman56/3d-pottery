@@ -1,12 +1,20 @@
 import SwiftUI
 import RealityKit
+import ImageIO
 
 /// 3D 場景：轉盤、陶器、相機與燈光
 @MainActor
 final class PotteryScene {
     let root = Entity()
     private let turntable = Entity()
-    private let pot = ModelEntity()
+    /// 陶器分成三層：內底、內壁、外側，各是一個子物件。
+    /// 玻璃是半透明的，RealityKit 以「物件」為單位決定先畫誰，三層放在同一個網格裡時，後面的杯壁有時會蓋到前面。
+    /// 拆開後用 ModelSortGroup 固定順序：內底 → 內壁 → 外側（越後面畫的越在上層）
+    private let pot = Entity()
+    private let potFloor = ModelEntity()
+    private let potInner = ModelEntity()
+    private let potOuter = ModelEntity()
+    private var potLayers: [ModelEntity] { [potOuter, potInner, potFloor] }   // 順序同 faceMaterials：0 外側、1 內壁、2 內底
     private let disc = ModelEntity()
     private let camera = PerspectiveCamera()
     /// 永遠面向相機的背景（iOS 的 RealityView 不能直接設背景色）
@@ -19,6 +27,9 @@ final class PotteryScene {
     private var pattern = PotteryModel.Pattern.stripes
     private var wireframe = false
     private var finish = Finish.matte
+    private var glass = GlassStyle()
+    /// 彩繪玻璃的不透明度貼圖（以花紋與不透明度為鍵）
+    private var opacityMasks: [String: TextureResource] = [:]
     private var ridges = true
     private var ridgeNormalMap: TextureResource?
     /// 拉坯紋貼圖用的種子；載入貼圖前由畫面設定
@@ -58,7 +69,23 @@ final class PotteryScene {
     private var hasInsets = false
 
     private static let baseThickness: Float = 0.012
-    private static let wall: Float = 0.88   // 內壁 / 外壁 的大小比例
+    /// 口沿圓弧（半圓）分幾段
+    private static let rimSegments = 8
+
+    /// 每一層內壁對外壁的縮放比例：內壁 = 外壁往內推一個杯壁厚度。
+    /// 厚度垂直於陶壁量，所以斜的地方水平方向要推多一點（÷ cos 傾斜角）；內壁最小留外壁的 3 成
+    static func innerScales(_ spec: VesselSpec) -> [Float] {
+        let layers = spec.radii.count
+        let dy = spec.height / Float(layers - 1)
+        return (0..<layers).map { i in
+            let r = spec.radii[i]
+            let dr = spec.radii[min(i + 1, layers - 1)] - spec.radii[max(i - 1, 0)]
+            let span = dy * Float(min(i + 1, layers - 1) - max(i - 1, 0))
+            let slope = dr / max(span, 1e-6)
+            let offset = spec.wallThickness * min((1 + slope * slope).squareRoot(), 3)
+            return max(r - offset, r * 0.3) / max(r, 1e-6)
+        }
+    }
     /// 相機看的點：陶器高度的 4 成（預設 0.3 公尺高的陶器是 0.12）。高度改變時慢慢移過去
     private var lookAt: SIMD3<Float> = [0, 0.12, 0]
     private var targetLookAt: SIMD3<Float> = [0, 0.12, 0]
@@ -81,6 +108,11 @@ final class PotteryScene {
         turntable.addChild(disc)
 
         turntable.addChild(pot)
+        let sortGroup = ModelSortGroup(depthPass: nil)
+        for (order, layer) in [potFloor, potInner, potOuter].enumerated() {
+            layer.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(order)))
+            pot.addChild(layer)
+        }
         root.addChild(turntable)
         root.addChild(lightSource)
 
@@ -290,11 +322,9 @@ final class PotteryScene {
     /// 載入所有程式畫出的貼圖（花紋、轉盤）。TextureResource(image:withName:options:) 是 async，
     /// 所以放在這裡，而不是 init
     func loadTextures() async {
-        for pattern in PotteryModel.Pattern.allCases {
-            if let image = Self.patternImage(pattern),
-               let texture = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .color)) {
-                textures[pattern] = texture
-            }
+        // 內建紋理（照片材質）比較大，等選到時才載入；開啟時正在用的那一個也一起載入
+        for pattern in PotteryModel.Pattern.allCases where !pattern.isTexture || pattern == self.pattern {
+            await loadPatternTexture(pattern)
         }
         if let image = Self.turntableImage(),
            let texture = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .color)) {
@@ -305,13 +335,13 @@ final class PotteryScene {
         refreshMaterials()
     }
 
-    /// 載入環境光，讓陶器和轉盤接收：亮釉、金屬、琉璃的反光都靠它。
+    /// 載入環境光，讓陶器和轉盤接收：亮釉、金屬、玻璃的反光都靠它。
     /// 強度指數 2.3 是用離屏渲染測試（tools/render-test）調出來的：HDRI 本身偏暗，每加 1 亮度乘 2
     private func loadEnvironment() async {
         #if !targetEnvironment(simulator)
         guard let environment = await StudioLighting.load() else { return }
         lightSource.components.set(ImageBasedLightComponent(source: .single(environment), intensityExponent: 2.3))
-        for entity in [pot, disc] {
+        for entity in potLayers + [disc] {
             entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: lightSource))
         }
         #endif
@@ -356,6 +386,49 @@ final class PotteryScene {
         refreshMaterials()
     }
 
+    func setGlass(_ style: GlassStyle) {
+        glass = style
+        refreshMaterials()
+    }
+
+    private static func maskKey(_ pattern: PotteryModel.Pattern, _ opacity: Float) -> String {
+        "\(pattern.rawValue)-\(Int((opacity * 100).rounded()))"
+    }
+
+    /// 現在的花紋與不透明度的彩繪玻璃貼圖；還沒做好就在背景做，做好再重新套用材質
+    private func currentOpacityMask() -> TextureResource? {
+        let pattern = self.pattern, opacity = glass.opacity
+        let key = Self.maskKey(pattern, opacity)
+        if let mask = opacityMasks[key] { return mask }
+        Task {
+            guard opacityMasks[key] == nil, let image = Self.stainedGlassMask(pattern, opacity: opacity),
+                  let texture = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .raw)) else { return }
+            if opacityMasks.count > 24 { opacityMasks.removeAll() }   // 拖滑桿會產生很多張，不要一直累積
+            opacityMasks[key] = texture
+            if self.pattern == pattern && glass.opacity == opacity { refreshMaterials() }
+        }
+        return nil
+    }
+
+    /// 彩繪玻璃：程式畫的花紋是白底灰圖。底（白）的不透明度 = 玻璃的不透明度；圖案（灰）接近不透明，像畫在玻璃上的釉彩。
+    /// 回傳灰階圖，亮度就是不透明度。貼圖比花紋小一半，夠用又省記憶體
+    static func stainedGlassMask(_ pattern: PotteryModel.Pattern, opacity: Float) -> CGImage? {
+        guard !pattern.isTexture, pattern != .photo, let source = patternImage(pattern) else { return nil }
+        let width = source.width / 2, height = source.height / 2
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = context.data else { return nil }
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height)
+        let ink: Float = 0.66, inkOpacity: Float = 0.95   // 花紋的灰色亮度（見 patternImage）、圖案的不透明度
+        for i in 0..<(width * height) {
+            let lightness = Float(pixels[i]) / 255
+            let amount = min(max((1 - lightness) / (1 - ink), 0), 1)   // 0 = 底，1 = 圖案
+            pixels[i] = UInt8((opacity + (inkOpacity - opacity) * amount) * 255)
+        }
+        return context.makeImage()
+    }
+
     func setPhoto(_ image: UIImage?) async {
         photo = image
         if let image, let cgImage = Self.photoImage(image) {
@@ -382,6 +455,18 @@ final class PotteryScene {
     func setPattern(_ pattern: PotteryModel.Pattern) {
         self.pattern = pattern
         refreshMaterials()
+        if pattern.isTexture && textures[pattern] == nil {
+            Task {
+                await loadPatternTexture(pattern)
+                if self.pattern == pattern { refreshMaterials() }
+            }
+        }
+    }
+
+    private func loadPatternTexture(_ pattern: PotteryModel.Pattern) async {
+        guard textures[pattern] == nil, let image = Self.patternImage(pattern),
+              let texture = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .color)) else { return }
+        textures[pattern] = texture
     }
 
     func setWireframe(_ on: Bool) {
@@ -391,29 +476,51 @@ final class PotteryScene {
 
     private func refreshMaterials() {
         // 線框用較深的顏色，才不會和米色背景混在一起
-        // 照片模式：貼圖已經包含釉色底，色調用白色，照片才不會被染色
+        // 照片與內建紋理本身就有顏色，色調用白色，才不會被釉色染色
         let usePhoto = pattern == .photo && photoTexture != nil
-        let color = wireframe ? glaze.color.shaded(by: 0.55) : (usePhoto ? UIColor.white : glaze.color)
+        let ownColors = usePhoto || pattern.isTexture
+        let color = wireframe ? glaze.color.shaded(by: 0.55) : (ownColors ? UIColor.white : glaze.color)
         let texture = wireframe ? nil : (usePhoto ? photoTexture : textures[pattern])
+        let isGlass = finish == .glass && !wireframe
+        // 彩繪玻璃：程式畫的花紋用不透明度貼圖；照片與內建紋理整面同一個不透明度
+        let mask = isGlass && !ownColors && heat == 0 ? currentOpacityMask() : nil
         material = PotteryMaterial.make(color: color, finish: finish, wireframe: wireframe, texture: texture,
-                                          normalMap: ridges && !wireframe ? ridgeNormalMap : nil, heat: heat)
-        // 內側：同釉色的深色素面，不上釉（不受質感與花紋影響）
-        let interiorColor = wireframe ? color : glaze.color.shaded(by: 0.5)
-        interiorMaterial = PotteryMaterial.make(color: interiorColor, finish: .matte, wireframe: wireframe, texture: nil,
-                                                normalMap: ridges && !wireframe ? ridgeNormalMap : nil, heat: heat)
-        // 內底：平的，拉坯紋的貼圖在這裡會變成一條條直線，所以不加法線貼圖
-        floorMaterial = PotteryMaterial.make(color: interiorColor, finish: .matte, wireframe: wireframe, texture: nil, heat: heat)
-        pot.model?.materials = [material, interiorMaterial, floorMaterial]
+                                          normalMap: ridges && !wireframe ? ridgeNormalMap : nil, heat: heat,
+                                          glass: glass, opacityMask: mask)
+        if isGlass {
+            // 玻璃：內壁和內底也是同一種玻璃（不畫花紋），才看得穿整件器物
+            let glassColor = ownColors ? UIColor.white : glaze.color
+            interiorMaterial = PotteryMaterial.make(color: glassColor, finish: .glass, wireframe: false, texture: nil, heat: heat, glass: glass)
+            floorMaterial = interiorMaterial
+        } else {
+            // 內側：同釉色的深色素面，不上釉（不受質感與花紋影響）
+            let interiorColor = wireframe ? color : glaze.color.shaded(by: 0.5)
+            interiorMaterial = PotteryMaterial.make(color: interiorColor, finish: .matte, wireframe: wireframe, texture: nil,
+                                                    normalMap: ridges && !wireframe ? ridgeNormalMap : nil, heat: heat)
+            // 內底：平的，拉坯紋的貼圖在這裡會變成一條條直線，所以不加法線貼圖
+            floorMaterial = PotteryMaterial.make(color: interiorColor, finish: .matte, wireframe: wireframe, texture: nil, heat: heat)
+        }
+        applyLayerMaterials()
 
         cavityMaterial = UnlitMaterial(color: glaze.color.shaded(by: 0.45))
         cavity.model?.materials = [cavityMaterial]
-        cavity.isEnabled = !wireframe
+        cavity.isEnabled = !wireframe && !isGlass   // 模擬器的開口陰影：玻璃看得穿，不需要
+    }
+
+    private func applyLayerMaterials() {
+        potOuter.model?.materials = [material]
+        potInner.model?.materials = [interiorMaterial]
+        potFloor.model?.materials = [floorMaterial]
     }
 
     /// 重新產生陶器網格。連續拖曳時只保留最新的一份，避免排隊
     func rebuild(_ spec: VesselSpec) {
-        guard let mesh = Self.makeVessel(spec) else { return }
-        pot.model = ModelComponent(mesh: mesh, materials: [material, interiorMaterial, floorMaterial])
+        let meshes = Self.makeVesselLayers(spec)
+        guard meshes.count == 3 else { return }
+        for (layer, mesh) in zip(potLayers, meshes) {
+            if let mesh { layer.model = ModelComponent(mesh: mesh, materials: []) } else { layer.model = nil }
+        }
+        applyLayerMaterials()
 
         #if targetEnvironment(simulator)
         // 模擬器沒有光影，用一片深色的同形狀薄片假裝容器開口的陰暗內側
@@ -537,17 +644,24 @@ final class PotteryScene {
     /// 座標：Y 軸朝上，高度 0 在轉盤上；半徑是外接圓半徑；每層依扭轉角度繞 Y 軸轉。
     /// UV：一般花紋用「繞一圈 × 從底到口」；照片貼紙用實際的弧長（公尺）換算，
     /// 所以不論陶器多粗，照片的比例都不會被拉長或壓扁
-    private static func makeVessel(_ spec: VesselSpec) -> MeshResource? {
+    /// 三層的網格：0 外側、1 內壁、2 內底（某一層沒有三角形就是 nil）
+    private static func makeVesselLayers(_ spec: VesselSpec) -> [MeshResource?] {
         let geometry = makeGeometry(spec)
-        var descriptor = MeshDescriptor(name: "pot")
-        descriptor.materials = .perFace(geometry.faceMaterials)
-        descriptor.positions = MeshBuffer(geometry.positions)
-        descriptor.normals = MeshBuffer(geometry.normals)
-        descriptor.tangents = MeshBuffer(geometry.tangents)
-        descriptor.bitangents = MeshBuffer(geometry.bitangents)
-        descriptor.textureCoordinates = MeshBuffer(geometry.uvs)
-        descriptor.primitives = .triangles(geometry.indices)
-        return try? MeshResource.generate(from: [descriptor])
+        return (0..<3).map { layer in
+            var indices: [UInt32] = []
+            for face in 0..<geometry.faceMaterials.count where geometry.faceMaterials[face] == UInt32(layer) {
+                indices += geometry.indices[(3 * face)..<(3 * face + 3)]
+            }
+            guard !indices.isEmpty else { return nil }
+            var descriptor = MeshDescriptor(name: "pot\(layer)")
+            descriptor.positions = MeshBuffer(geometry.positions)
+            descriptor.normals = MeshBuffer(geometry.normals)
+            descriptor.tangents = MeshBuffer(geometry.tangents)
+            descriptor.bitangents = MeshBuffer(geometry.bitangents)
+            descriptor.textureCoordinates = MeshBuffer(geometry.uvs)
+            descriptor.primitives = .triangles(indices)
+            return try? MeshResource.generate(from: [descriptor])
+        }
     }
 
     /// 陶器的網格資料（頂點、法線、UV、三角形與每個三角形的材質）。畫面上的 MeshResource 和匯出的 .glb 共用
@@ -567,7 +681,11 @@ final class PotteryScene {
         var faceMaterials: [UInt32] = []
         var currentMaterial: UInt32 = 0
 
+        let inner = innerScales(spec)
+
+        /// scale：1 是外壁；inner 傳負數，代表用這一層的內壁比例
         func point(_ column: Int, _ layer: Int, scale: Float) -> SIMD3<Float> {
+            let scale = scale < 0 ? inner[layer] : scale
             let t = Float(layer) / Float(layers - 1)
             let theta = spec.twist * t
             let unit = columns[column].unit
@@ -644,27 +762,44 @@ final class PotteryScene {
 
         addWall(scale: 1, facingOutward: true)
         currentMaterial = 1
-        addWall(scale: wall, facingOutward: false)
+        addWall(scale: -1, facingOutward: false)
         currentMaterial = 0
 
-        // 口沿：頂層外壁與內壁之間的一圈平面，朝上
-        for c0 in strips {
-            let c1 = c0 + 1
+        // 口沿：頂層外壁和內壁之間接一個半圓（圓弧倒角），像真的杯口一樣圓圓的，不是切平的。
+        // 每一欄在「外壁頂點—內壁頂點」的直立平面上畫半圓，半徑是杯壁厚度的一半
+        do {
             let top = layers - 1
-            let corners = [
-                point(c0, top, scale: 1), point(c1, top, scale: 1),
-                point(c1, top, scale: wall), point(c0, top, scale: wall),
-            ]
             let first = positions.count
-            for corner in corners {
-                positions.append(corner)
-                normals.append([0, 1, 0])
-                tangents.append([1, 0, 0])
-                bitangents.append([0, 0, 1])
-                uvs.append([(columns[c0].patternU + columns[c1].patternU) / 2, 1])
+            let ring = rimSegments + 1
+            for c in columns.indices {
+                let outer = point(c, top, scale: 1), innerPoint = point(c, top, scale: -1)
+                let center = (outer + innerPoint) / 2
+                let half = (outer - innerPoint) / 2
+                let radius = simd_length(half)
+                let previous = c > 0 && columns[c - 1].segment == columns[c].segment ? c - 1 : c
+                let next = c < columns.count - 1 && columns[c + 1].segment == columns[c].segment ? c + 1 : c
+                let aroundVector = point(next, top, scale: 1) - point(previous, top, scale: 1)
+                let around = simd_length(aroundVector) > 1e-9 ? simd_normalize(aroundVector) : SIMD3<Float>(1, 0, 0)
+                for k in 0..<ring {
+                    let phi = Float.pi * Float(k) / Float(rimSegments)
+                    let direction = half * cos(phi) + SIMD3<Float>(0, radius, 0) * sin(phi)
+                    positions.append(center + direction)
+                    let n = simd_length(direction) > 1e-9 ? simd_normalize(direction) : SIMD3<Float>(0, 1, 0)
+                    normals.append(n)
+                    tangents.append(around)
+                    bitangents.append(simd_normalize(cross(n, around)))
+                    uvs.append([columns[c].patternU, 1])
+                }
             }
-            addTriangle(first, first + 1, first + 2, facing: [0, 1, 0])
-            addTriangle(first, first + 2, first + 3, facing: [0, 1, 0])
+            for c0 in strips {
+                let c1 = c0 + 1
+                for k in 0..<rimSegments {
+                    let a = first + c0 * ring + k, b = first + c1 * ring + k
+                    let facing = normals[a] + normals[a + 1]
+                    addTriangle(a, b, b + 1, facing: facing)
+                    addTriangle(a, b + 1, a + 1, facing: facing)
+                }
+            }
         }
 
         /// 平面的一圈（外底面朝下、內底面朝上）：以中心點為扇形的頂點，UV 用俯視的位置
@@ -692,7 +827,7 @@ final class PotteryScene {
 
         addDisc(scale: 1, y: 0, facing: [0, -1, 0])
         currentMaterial = 2
-        addDisc(scale: wall * 0.999, y: baseThickness, facing: [0, 1, 0])
+        addDisc(scale: inner[0] * 0.999, y: baseThickness, facing: [0, 1, 0])
 
         return VesselGeometry(positions: positions, normals: normals, tangents: tangents, bitangents: bitangents,
                               uvs: uvs, indices: indices, faceMaterials: faceMaterials)
@@ -702,7 +837,7 @@ final class PotteryScene {
     private static func makeCap(_ spec: VesselSpec) -> MeshResource? {
         // 輪廓與陶壁相同（含圓弧倒角）；欄是頭尾重複的一圈，扇形的三角形就沿著它排
         let outline = makeColumns(sides: spec.sides).map(\.unit)
-        let radius = spec.radii[spec.radii.count - 1] * wall * 0.98
+        let radius = spec.radii[spec.radii.count - 1] * (innerScales(spec).last ?? 0.9) * 0.98
         let y = spec.height - 0.002
         let cosTwist = cos(spec.twist), sinTwist = sin(spec.twist)
         var positions: [SIMD3<Float>] = [[0, y, 0]]
@@ -832,6 +967,7 @@ final class PotteryScene {
     /// 程式畫出的貼圖：白底、灰色圖案，之後乘上釉色。
     /// 貼圖橫向對應繞陶器一圈（u），縱向對應從底到口（v）；2:1 的長寬約等於一圈的長度與高度比
     static func patternImage(_ pattern: PotteryModel.Pattern) -> CGImage? {
+        if let file = pattern.textureFile { return bundledTexture(file) }
         let width: CGFloat = 1024, height: CGFloat = 512
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -844,8 +980,9 @@ final class PotteryScene {
             ink.setStroke()
             let cell: CGFloat = 64   // 16 × 8 格，橫向剛好接得起來
             switch pattern {
-            case .photo:
-                break
+            case .photo, .iceCrackle, .jadeCrackle, .crackle, .dryMud, .deepBlue, .blueAgate, .redAgate,
+                 .flambe, .blackMarble, .greenStone, .starTerrazzo, .speckled:
+                break   // 照片和內建紋理不是畫出來的
             case .stripes:
                 drawStripes(context, width: width, height: height, cell: cell, ink: ink)
             case .checker:
@@ -1117,11 +1254,30 @@ final class PotteryScene {
     private static var thumbnails: [PotteryModel.Pattern: UIImage] = [:]
 
     /// 花紋選單的小圖：取貼圖左上 4×4 格
+    /// 讀 Resources/Textures 裡的內建紋理。Xcode 與 Swift Playgrounds 打包時可能把子資料夾攤平，兩種位置都找
+    static func bundledTexture(_ name: String) -> CGImage? {
+        let url = Bundle.main.url(forResource: name, withExtension: "jpg", subdirectory: "Textures")
+            ?? Bundle.main.url(forResource: name, withExtension: "jpg")
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
     static func patternThumbnail(_ pattern: PotteryModel.Pattern) -> UIImage? {
         if pattern == .photo { return nil }
         if let cached = thumbnails[pattern] { return cached }
-        guard let full = patternImage(pattern), let crop = full.cropping(to: CGRect(x: 0, y: 0, width: 256, height: 256)) else { return nil }
-        let image = UIImage(cgImage: crop)
+        guard let full = patternImage(pattern) else { return nil }
+        let image: UIImage
+        if pattern.isTexture {
+            // 紋理整張縮小，看得到全貌
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            image = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128), format: format).image { _ in
+                UIImage(cgImage: full).draw(in: CGRect(x: 0, y: 0, width: 128, height: 128))
+            }
+        } else {
+            guard let crop = full.cropping(to: CGRect(x: 0, y: 0, width: 256, height: 256)) else { return nil }
+            image = UIImage(cgImage: crop)
+        }
         thumbnails[pattern] = image
         return image
     }

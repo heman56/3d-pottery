@@ -31,6 +31,9 @@ struct PotteryDocument: Codable {
     var profile: [ProfileCurve.Anchor]?
     /// 陶器的高度（公尺）。舊檔沒有，載入時用原本固定的 0.3
     var height: Float?
+    /// 玻璃質感的不透明度、霧面（舊檔沒有）
+    var glassOpacity: Float?
+    var frosted: Bool?
 
     enum LoadError: LocalizedError {
         case unreadable, newerVersion, badShape

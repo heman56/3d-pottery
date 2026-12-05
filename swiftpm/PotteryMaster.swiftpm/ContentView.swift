@@ -34,6 +34,7 @@ struct ContentView: View {
     @State private var restoreRecord: Autosave.Record?
     @State private var lastAutosave: PotteryModel.Mark?
     @State private var patternScroll: PotteryModel.Pattern?
+    @State private var textureScroll: PotteryModel.Pattern?
     @State private var viewHeight: CGFloat = 0
     @State private var headerFrame = CGRect.zero
     @State private var controlsFrame = CGRect.zero
@@ -65,6 +66,7 @@ struct ContentView: View {
             scene.setGlaze(model.glaze)
             scene.setPattern(model.pattern)
             scene.setFinish(model.finish)
+            scene.setGlass(model.glass)
             scene.ridgeSeed = model.ridgeSeed
             scene.setRidges(model.ridges)
             scene.rebuild(model.spec)
@@ -97,6 +99,7 @@ struct ContentView: View {
             .onChange(of: pickedItem) { loadPickedPhoto() }
             .onChange(of: model.glaze) { scene.setGlaze(model.glaze) }
             .onChange(of: model.finish) { scene.setFinish(model.finish) }
+            .onChange(of: model.glass) { scene.setGlass(model.glass) }
     }
 
     private func withRidgeObservers<V: View>(_ view: V) -> some View {
@@ -279,7 +282,7 @@ struct ContentView: View {
             Divider()
             Button("匯出 3D 模型（.glb）", systemImage: "cube") {
                 let input = GLBExport.Input(spec: model.spec, glaze: model.glaze, pattern: model.pattern,
-                                            finish: model.finish, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
+                                            finish: model.finish, glass: model.glass, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
                     return
@@ -382,18 +385,27 @@ struct ContentView: View {
         }
     }
 
-    /// 花紋選單：一排小圖，選到的有咖啡色框。滑鼠沒有橫向滾輪，所以兩端加了箭頭，一次翻 4 個
+    /// 花紋選單（程式畫的花紋＋照片）
     private var patternPicker: some View {
-        let all = Array(PotteryModel.Pattern.allCases)
+        patternStrip(PotteryModel.Pattern.drawn, scroll: $patternScroll, name: "花紋")
+    }
+
+    /// 紋理選單（內建的 CC0 照片材質）
+    private var texturePicker: some View {
+        patternStrip(PotteryModel.Pattern.textures, scroll: $textureScroll, name: "紋理")
+    }
+
+    /// 一排小圖，選到的有咖啡色框。滑鼠沒有橫向滾輪，所以兩端加了箭頭，一次翻 4 個
+    private func patternStrip(_ all: [PotteryModel.Pattern], scroll: Binding<PotteryModel.Pattern?>, name: String) -> some View {
         func page(_ delta: Int) {
-            let current = all.firstIndex(of: patternScroll ?? all[0]) ?? 0
-            withAnimation { patternScroll = all[min(max(current + delta, 0), all.count - 1)] }
+            let current = all.firstIndex(of: scroll.wrappedValue ?? all[0]) ?? 0
+            withAnimation { scroll.wrappedValue = all[min(max(current + delta, 0), all.count - 1)] }
         }
         return HStack(spacing: 4) {
             Button { page(-4) } label: {
                 Image(systemName: "chevron.left").font(.system(size: 16, weight: .bold)).frame(width: 28, height: 48)
             }
-            .accessibilityLabel("上一頁花紋")
+            .accessibilityLabel("上一頁" + name)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(all) { pattern in
@@ -407,11 +419,11 @@ struct ContentView: View {
                 .padding(.horizontal, 2)
                 .padding(.vertical, 3)
             }
-            .scrollPosition(id: $patternScroll, anchor: .leading)
+            .scrollPosition(id: scroll, anchor: .leading)
             Button { page(4) } label: {
                 Image(systemName: "chevron.right").font(.system(size: 16, weight: .bold)).frame(width: 28, height: 48)
             }
-            .accessibilityLabel("下一頁花紋")
+            .accessibilityLabel("下一頁" + name)
         }
         .foregroundStyle(Self.brown)
     }
@@ -616,11 +628,19 @@ struct ContentView: View {
                     .background(Capsule().fill(potteryAccent))
             }
             if model.photo != nil {
+                tileControls
+            }
+        }
+    }
+
+    /// 照片與內建紋理的拼貼張數：左右、上下各幾張；「自動」依形狀讓每一塊維持原圖的長寬比
+    private var tileControls: some View {
+        VStack(spacing: 6) {
                 tileSlider("左右", value: model.tilesAround) { model.setTilesAround($0) }
                 HStack(spacing: 8) {
                     tileSlider("上下", value: model.tilesUp) { model.setTilesUp($0) }
                     Button {
-                        model.fitTilesToPhoto()
+                        model.fitTiles()
                     } label: {
                         Label("自動", systemImage: "wand.and.stars")
                             .font(.system(.subheadline, design: .rounded, weight: .bold))
@@ -631,7 +651,6 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
-            }
         }
     }
 
@@ -663,7 +682,12 @@ struct ContentView: View {
             if model.pattern == .photo {
                 photoControls
             }
+            texturePicker
+            if model.pattern.isTexture {
+                tileControls
+            }
             finishRow
+            if model.finish == .glass { glassRow }
             glazeRow
         }
     }
@@ -756,6 +780,33 @@ struct ContentView: View {
             .pickerStyle(.segmented)
 
             Toggle("拉坯紋", isOn: ridgesBinding)
+                .toggleStyle(.button)
+                .tint(potteryAccent)
+                .fixedSize()
+        }
+    }
+
+    /// 玻璃才有的設定。畫面上顯示「透明度」（1 − 不透明度），小朋友比較好懂
+    private var transparencyBinding: Binding<Float> {
+        Binding<Float>(get: { 1 - model.glass.opacity }, set: { model.setGlassOpacity(1 - $0) })
+    }
+
+    private var frostedBinding: Binding<Bool> {
+        Binding<Bool>(get: { model.glass.frosted }, set: { model.setFrosted($0) })
+    }
+
+    private var glassRow: some View {
+        let transparency = 1 - model.glass.opacity
+        return HStack(spacing: 8) {
+            Text("透明度 \(Int((transparency * 100).rounded()))%")
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .monospacedDigit()
+                .frame(width: 96, alignment: .leading)
+            Slider(value: transparencyBinding, in: (1 - GlassStyle.maxOpacity)...(1 - GlassStyle.minOpacity)) { (editing: Bool) in
+                if editing { model.beginStroke() } else { model.endStroke() }
+            }
+            .tint(Self.brown)
+            Toggle("霧面", isOn: frostedBinding)
                 .toggleStyle(.button)
                 .tint(potteryAccent)
                 .fixedSize()

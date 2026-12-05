@@ -31,6 +31,8 @@ final class PotteryModel {
     private(set) var twist: Float = 0
     private(set) var pattern: Pattern = .stripes
     private(set) var finish: Finish = .matte
+    /// 玻璃質感的不透明度與霧面（只有選「玻璃」時用得到，但一直記著，換回玻璃時還是原來的設定）
+    private(set) var glass = GlassStyle()
     private(set) var ridges = true
     /// 拉坯紋的亂數種子：每件新陶器、每次重新打開拉坯紋都換一個，紋路就不一樣；存進 .pottery
     private(set) var ridgeSeed = PotteryModel.randomSeed()
@@ -52,8 +54,10 @@ final class PotteryModel {
 
     /// 重新擠出陶器所需的全部資料
     var spec: VesselSpec {
-        let tiles = (pattern == .photo && photo != nil) ? TileSpec(around: tilesAround, up: tilesUp) : nil
-        return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles)
+        let tiled = (pattern == .photo && photo != nil) || pattern.isTexture
+        let tiles = tiled ? TileSpec(around: tilesAround, up: tilesUp) : nil
+        return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles,
+                          wallThickness: finish == .glass ? 0.003 : 0.006)
     }
     var mode: Mode = .sculpt
     var showWireframe = false
@@ -77,6 +81,7 @@ final class PotteryModel {
         var twist: Float
         var pattern: Pattern
         var finish: Finish
+        var glass: GlassStyle
         var ridges: Bool
         var ridgeSeed: UInt32
         var tilesAround: Int
@@ -87,7 +92,7 @@ final class PotteryModel {
     }
 
     var mark: Mark {
-        Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish,
+        Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass,
              ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
              profile: profile, height: height)
     }
@@ -113,6 +118,7 @@ final class PotteryModel {
         glaze = .clay
         pattern = .stripes
         finish = .matte
+        glass = GlassStyle()
         ridges = true
         ridgeSeed = takeNextRidgeSeed()
         photo = nil
@@ -132,6 +138,7 @@ final class PotteryModel {
         var twist: Float
         var pattern: Pattern
         var finish: Finish
+        var glass: GlassStyle
         var ridges: Bool
         var tilesAround: Int
         var tilesUp: Int
@@ -149,7 +156,7 @@ final class PotteryModel {
     var canRedo: Bool { !redoStack.isEmpty }
 
     private var snapshot: Snapshot {
-        Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, ridges: ridges,
+        Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass, ridges: ridges,
                  tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height)
     }
 
@@ -160,6 +167,7 @@ final class PotteryModel {
         twist = s.twist
         pattern = s.pattern
         finish = s.finish
+        glass = s.glass
         ridges = s.ridges
         tilesAround = s.tilesAround
         tilesUp = s.tilesUp
@@ -216,15 +224,21 @@ final class PotteryModel {
         tilesUp = min(max(value, 1), Self.maxTiles)
     }
 
-    /// 「自動比例」按鈕：依目前的陶器形狀，挑上下的張數，讓每一張的長寬比最接近照片原本的比例
-    func fitTilesToPhoto() {
+    /// 「自動比例」按鈕：依目前的陶器形狀，挑上下的張數，讓每一張的長寬比最接近照片（或紋理）原本的比例
+    func fitTiles() {
         record(snapshot)
         refitTiles()
     }
 
+    /// 現在貼的圖的長寬比：內建紋理都是正方形
+    private var tileAspect: Float? {
+        if pattern.isTexture { return 1 }
+        guard pattern == .photo, let photo, photo.size.height > 0 else { return nil }
+        return Float(photo.size.width / photo.size.height)
+    }
+
     private func refitTiles() {
-        guard let photo, photo.size.height > 0 else { return }
-        let aspect = Float(photo.size.width / photo.size.height)
+        guard let aspect = tileAspect else { return }
         let sides = baseShape.sides
         let perimeterUnit = Self.outlinePerimeter(sides: sides)
         let meanCircumference = radii.reduce(0, +) / Float(radii.count) * perimeterUnit
@@ -244,7 +258,8 @@ final class PotteryModel {
     func makeDocument() -> PotteryDocument {
         PotteryDocument(radii: radii, baseShape: baseShape, twist: twist, glaze: glaze, pattern: pattern,
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
-                        photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height)
+                        photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height,
+                        glassOpacity: glass.opacity, frosted: glass.frosted)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
@@ -265,6 +280,9 @@ final class PotteryModel {
         twist = min(max(document.twist, -Self.maxTwist), Self.maxTwist)
         glaze = document.glaze
         finish = document.finish
+        // 舊檔沒有玻璃設定，用預設值
+        glass = GlassStyle(opacity: min(max(document.glassOpacity ?? GlassStyle().opacity, GlassStyle.minOpacity), GlassStyle.maxOpacity),
+                           frosted: document.frosted ?? false)
         ridges = document.ridges
         ridgeSeed = document.ridgeSeed ?? 0
         tilesAround = min(max(document.tilesAround, 1), Self.maxTiles)
@@ -297,6 +315,18 @@ final class PotteryModel {
         finish = newFinish
     }
 
+    /// 玻璃的透明度滑桿：拖一次算一步
+    func setGlassOpacity(_ value: Float) {
+        commitStrokeStart()
+        glass.opacity = min(max(value, GlassStyle.minOpacity), GlassStyle.maxOpacity)
+    }
+
+    func setFrosted(_ on: Bool) {
+        guard on != glass.frosted else { return }
+        record(snapshot)
+        glass.frosted = on
+    }
+
     func setRidges(_ on: Bool) {
         guard on != ridges else { return }
         record(snapshot)
@@ -304,10 +334,15 @@ final class PotteryModel {
         if on { ridgeSeed = takeNextRidgeSeed() }
     }
 
+    /// 換花紋。換成內建紋理時，張數重新從「繞一圈 4 張」開始，上下張數依陶器形狀自動算，每一塊才會是正方形
     func setPattern(_ newPattern: Pattern) {
         guard newPattern != pattern else { return }
         record(snapshot)
         pattern = newPattern
+        if newPattern.isTexture {
+            tilesAround = 4
+            refitTiles()
+        }
     }
 
     func setBaseShape(_ shape: BaseShape) {
@@ -531,8 +566,35 @@ final class PotteryModel {
     /// 釉面上的花紋。貼圖由程式畫出，再乘上釉色
     enum Pattern: String, Codable, CaseIterable, Identifiable, Hashable {
         case stripes, checker, dots, waves, bands, diagonal, diamonds, zigzag, scales, hearts, stars, flowers, key, rings, plaid, leaves, photo
+        /// 內建紋理（CC0 照片材質，見 Resources/CREDITS.md）。本身就有顏色，不乘釉色；和照片一樣重複拼貼
+        case iceCrackle, jadeCrackle, crackle, dryMud, deepBlue, blueAgate, redAgate, flambe, blackMarble, greenStone, starTerrazzo, speckled
 
         var id: Self { self }
+
+        /// 內建紋理在 Resources/Textures 裡的檔名（不含 .jpg）；程式畫的花紋與照片是 nil
+        var textureFile: String? {
+            switch self {
+            case .iceCrackle: "texture-ice-crackle"
+            case .jadeCrackle: "texture-jade-crackle"
+            case .crackle: "texture-crackle"
+            case .dryMud: "texture-dry-mud"
+            case .deepBlue: "texture-deep-blue"
+            case .blueAgate: "texture-blue-agate"
+            case .redAgate: "texture-red-agate"
+            case .flambe: "texture-flambe"
+            case .blackMarble: "texture-black-marble"
+            case .greenStone: "texture-green-stone"
+            case .starTerrazzo: "texture-star-terrazzo"
+            case .speckled: "texture-speckled"
+            default: nil
+            }
+        }
+
+        var isTexture: Bool { textureFile != nil }
+
+        /// 花紋列（程式畫的花紋＋照片）與紋理列
+        static var drawn: [Pattern] { allCases.filter { !$0.isTexture } }
+        static var textures: [Pattern] { allCases.filter(\.isTexture) }
 
         var title: String {
             switch self {
@@ -553,6 +615,18 @@ final class PotteryModel {
             case .plaid: "格紋"
             case .leaves: "葉子"
             case .photo: "照片"
+            case .iceCrackle: "冰裂"
+            case .jadeCrackle: "翠玉開片"
+            case .crackle: "開片"
+            case .dryMud: "泥裂"
+            case .deepBlue: "霽藍"
+            case .blueAgate: "藍瑪瑙"
+            case .redAgate: "紅瑪瑙"
+            case .flambe: "窯變"
+            case .blackMarble: "黑大理石"
+            case .greenStone: "青石"
+            case .starTerrazzo: "星空"
+            case .speckled: "粗陶"
             }
         }
     }
@@ -607,6 +681,8 @@ struct VesselSpec: Equatable {
     var sides: Int
     var twist: Float
     var tiles: TileSpec?
+    /// 杯壁厚度（公尺，垂直於陶壁量）：陶器 6 mm，玻璃 3 mm
+    var wallThickness: Float = 0.006
 }
 
 /// 照片拼貼：繞一圈、從底到口各幾張（整數）。張數改變時，網格的 UV 要重算
