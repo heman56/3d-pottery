@@ -13,6 +13,10 @@ struct ContentView: View {
     @State private var lastDragPoint: CGPoint?
     @State private var zoomStart: Float?
     @State private var isSculpting = false
+    /// 拉曲線：這次拖曳抓住的點、按下去時有沒有抓到東西（已經判斷過）、選到的錨點
+    @State private var curveGrab: CurveGrab?
+    @State private var curvePressChecked = false
+    @State private var selectedAnchor: Int?
     @State private var isFiring = false
     @State private var exportFile = PotteryFile()
     @State private var exportType = UTType.pottery
@@ -44,6 +48,10 @@ struct ContentView: View {
     var body: some View {
         let content = ZStack {
             sceneView
+            if isEditingCurve {
+                CurveOverlay(curve: model.editableProfile, selected: validSelection, scene: scene)
+                    .ignoresSafeArea()
+            }
             overlayView
         }
         return withDialogs(withLifecycle(content))
@@ -60,6 +68,7 @@ struct ContentView: View {
             scene.ridgeSeed = model.ridgeSeed
             scene.setRidges(model.ridges)
             scene.rebuild(model.spec)
+            scene.setFocusHeight(model.height, immediately: true)
             await scene.loadTextures()
             await scene.prepareRidgeSeed(model.nextRidgeSeed)
         }
@@ -73,6 +82,8 @@ struct ContentView: View {
     private func withShapeObservers<V: View>(_ view: V) -> some View {
         view
             .onChange(of: model.spec) { scene.rebuild(model.spec) }
+            // 拖曳中不移相機，放開時（curveDragEnded）再移
+            .onChange(of: model.height) { if curveGrab == nil { scene.setFocusHeight(model.height) } }
             .onChange(of: model.mode) { scene.setMode(model.mode) }
             .onChange(of: model.showWireframe) { scene.setWireframe(model.showWireframe) }
             .onChange(of: model.camera) { scene.setCamera(model.camera) }
@@ -155,6 +166,9 @@ struct ContentView: View {
         VStack {
             headerView
             undoRedoView
+            if model.mode == .sculpt {
+                sculptToolRow
+            }
             controls
                 .onGeometryChange(for: CGRect.self, of: { (proxy: GeometryProxy) in proxy.frame(in: .global) }, action: { (frame: CGRect) in
                     controlsFrame = frame
@@ -429,8 +443,10 @@ struct ContentView: View {
 
     private var hint: String {
         switch model.mode {
+        case .sculpt where model.camera.pitch > 1.2:
+            "從上面看不能塑形，換個角度吧！"
         case .sculpt:
-            model.camera.pitch > 1.2 ? "從上面看不能塑形，換個角度吧！" : "用手指在轉盤上拖曳，推出你想要的形狀！"
+            model.tool == .curve ? "拖曳圓點改變輪廓，點一下曲線加一個點" : "用手指在轉盤上拖曳，推出你想要的形狀！"
         case .look:
             "拖曳轉動視角，兩指開合放大縮小"
         }
@@ -442,14 +458,16 @@ struct ContentView: View {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 switch model.mode {
+                case .sculpt where model.tool == .curve:
+                    curveDragChanged(value)
                 case .sculpt:
                     guard !isFiring, !scene.isTooSteepToSculpt,
                           let rough = scene.profilePoint(at: value.location),
-                          rough.y >= 0, rough.y <= PotteryModel.height else { return }
+                          rough.y >= 0, rough.y <= model.height else { return }
                     // 先用轉軸平面估出高度與目前的半徑，再把平面移到外緣切點的位置重算一次
                     let depth = scene.tangentDepth(radius: model.surfaceRadius(atHeight: rough.y))
                     guard let p = scene.profilePoint(at: value.location, towardCamera: depth),
-                          p.y >= 0, p.y <= PotteryModel.height else { return }
+                          p.y >= 0, p.y <= model.height else { return }
                     // 剖面平面通過轉軸，所以離轉軸的水平距離就是半徑
                     let fingerRadius = hypot(p.x, p.z)
                     if !isSculpting {
@@ -466,11 +484,111 @@ struct ContentView: View {
                     lastDragPoint = value.location
                 }
             }
-            .onEnded { _ in
+            .onEnded { value in
+                if model.mode == .sculpt && model.tool == .curve { curveDragEnded(value) }
                 lastDragPoint = nil
                 isSculpting = false
                 model.endStroke()
             }
+    }
+
+    // MARK: 拉曲線
+
+    /// 正在用曲線塑形（要畫曲線、接手勢）
+    private var isEditingCurve: Bool {
+        model.mode == .sculpt && model.tool == .curve && !isFiring && model.camera.pitch <= 1.2
+    }
+
+    /// 選到的錨點；退回之後錨點可能變少，超出範圍就當作沒選
+    private var validSelection: Int? {
+        guard let i = selectedAnchor, model.editableProfile.anchors.indices.contains(i) else { return nil }
+        return i
+    }
+
+    /// 按下去時找有沒有碰到點；有就跟著手指拖。剛按下、還沒移動時不改形狀
+    private func curveDragChanged(_ value: DragGesture.Value) {
+        guard isEditingCurve, !scene.isTooSteepToSculpt else { return }
+        let curve = model.editableProfile
+        if !curvePressChecked {
+            curvePressChecked = true
+            if let hit = CurveHitTest.target(at: value.startLocation, curve: curve, selected: validSelection, scene: scene) {
+                curveGrab = CurveGrab(target: hit.target, side: hit.side,
+                                      offset: CGSize(width: hit.screen.x - value.startLocation.x, height: hit.screen.y - value.startLocation.y))
+                if case .anchor(let i) = hit.target { selectedAnchor = i }
+                model.beginStroke()
+            }
+        }
+        guard var grab = curveGrab else { return }
+        // 移動不到幾點當作點一下，形狀不動
+        if !grab.moved && hypot(value.translation.width, value.translation.height) < 4 { return }
+        grab.moved = true
+        curveGrab = grab
+        let finger = CGPoint(x: value.location.x + grab.offset.width, y: value.location.y + grab.offset.height)
+        switch grab.target {
+        case .anchor(let i):
+            guard curve.anchors.indices.contains(i),
+                  let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: curve.anchors[i].point.x) else { return }
+            model.moveAnchor(i, to: p)
+        case .handle(let i, let outgoing):
+            guard curve.anchors.indices.contains(i) else { return }
+            let control = curve.controlPoints(i)
+            let depth = (outgoing ? control.out : control.in)?.x ?? curve.anchors[i].point.x
+            guard let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: max(depth, 0)) else { return }
+            model.moveHandle(i, outgoing: outgoing, to: p)
+        }
+    }
+
+    /// 放開：沒抓到點又沒怎麼移動，就是「點一下」——點在曲線上加錨點，點在空白處取消選取
+    private func curveDragEnded(_ value: DragGesture.Value) {
+        defer {
+            curveGrab = nil
+            curvePressChecked = false
+            scene.setFocusHeight(model.height)
+        }
+        guard isEditingCurve, curveGrab == nil,
+              hypot(value.translation.width, value.translation.height) < 8 else { return }
+        let curve = model.editableProfile
+        if let hit = CurveHitTest.segment(at: value.location, curve: curve, scene: scene),
+           let index = model.insertAnchor(segment: hit.segment, t: hit.t) {
+            selectedAnchor = index
+        } else {
+            selectedAnchor = nil
+        }
+    }
+
+    private var toolBinding: Binding<PotteryModel.SculptTool> {
+        Binding<PotteryModel.SculptTool>(get: { model.tool }, set: { model.tool = $0 })
+    }
+
+    /// 塑形時浮在控制面板上方的一列：切換「拉曲線／手捏」，選到錨點時再加上圓滑、尖角、刪除
+    private var sculptToolRow: some View {
+        HStack(spacing: 8) {
+            Picker("塑形工具", selection: toolBinding) {
+                Label("拉曲線", systemImage: "point.topleft.down.to.point.bottomright.curvepath").tag(PotteryModel.SculptTool.curve)
+                Label("手捏", systemImage: "hand.draw").tag(PotteryModel.SculptTool.hand)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 150)
+            if model.tool == .curve, let i = validSelection {
+                anchorButtons(i)
+            }
+        }
+        .padding(8)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    private func anchorButtons(_ i: Int) -> some View {
+        let curve = model.editableProfile
+        let anchor = curve.anchors[i]
+        let isEnd = i == 0 || i == curve.count - 1
+        return HStack(spacing: 6) {
+            CapsuleButton(title: "圓滑", symbol: "circle", isOn: !anchor.corner) { model.setAnchorCorner(i, false) }
+            CapsuleButton(title: "尖角", symbol: "diamond", isOn: anchor.corner) { model.setAnchorCorner(i, true) }
+            CapsuleButton(title: "刪除", symbol: "trash", isEnabled: !isEnd && curve.count > ProfileCurve.minAnchors) {
+                model.removeAnchor(i)
+                selectedAnchor = nil
+            }
+        }
     }
 
     private var zoomGesture: some Gesture {
@@ -713,6 +831,29 @@ private struct FloatingButton: View {
             .background(Circle().fill(potteryAccent))
             .shadow(radius: 3)
             .opacity(isEnabled ? 1 : 0.35)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+    }
+}
+
+/// 塑形工具列上的小膠囊按鈕（圓滑、尖角、刪除）
+private struct CapsuleButton: View {
+    let title: String
+    let symbol: String
+    var isOn = false
+    var isEnabled = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 34)
+                .background(Capsule().fill(isOn ? Color.orange : potteryAccent))
+                .opacity(isEnabled ? 1 : 0.35)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)

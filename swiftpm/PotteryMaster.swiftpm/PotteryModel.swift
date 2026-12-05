@@ -6,7 +6,10 @@ import UIKit
 @Observable
 final class PotteryModel {
     static let sliceCount = 48
-    static let height: Float = 0.3
+    /// 預設的高度（公尺）。用曲線塑形時，拉最頂的錨點可以在 minHeight 到 maxHeight 之間改變高度
+    static let defaultHeight: Float = 0.3
+    static let minHeight: Float = 0.08
+    static let maxHeight: Float = 0.45
     static let minRadius: Float = 0.01
     static let maxRadius: Float = 0.28
     /// 轉盤的半徑：比陶器最大的半徑再寬一點點，畫面才不會被空蕩蕩的轉盤佔滿
@@ -15,6 +18,14 @@ final class PotteryModel {
     static let maxTwist: Float = 2 * .pi
 
     var radii: [Float] = Preset.clay.radii
+    /// 陶器的高度（公尺）：48 層半徑平均分布在 0 到這個高度之間
+    private(set) var height: Float = PotteryModel.defaultHeight
+    /// 用貝氏曲線塑形時的輪廓。有值時 radii 一律由它算出來；用手捏改過形狀就變成 nil
+    private(set) var profile: ProfileCurve? = Preset.clay.curve
+    /// 塑形工具：拉曲線或用手捏
+    var tool: SculptTool = .curve
+
+    enum SculptTool { case curve, hand }
     private(set) var glaze: Glaze = .clay
     private(set) var baseShape: BaseShape = .circle
     private(set) var twist: Float = 0
@@ -42,7 +53,7 @@ final class PotteryModel {
     /// 重新擠出陶器所需的全部資料
     var spec: VesselSpec {
         let tiles = (pattern == .photo && photo != nil) ? TileSpec(around: tilesAround, up: tilesUp) : nil
-        return VesselSpec(radii: radii, sides: baseShape.sides, twist: twist, tiles: tiles)
+        return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles)
     }
     var mode: Mode = .sculpt
     var showWireframe = false
@@ -71,11 +82,14 @@ final class PotteryModel {
         var tilesAround: Int
         var tilesUp: Int
         var photo: ObjectIdentifier?
+        var profile: ProfileCurve?
+        var height: Float
     }
 
     var mark: Mark {
         Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish,
-             ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init))
+             ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
+             profile: profile, height: height)
     }
 
     /// 有改動還沒存。退回到存檔時的樣子就又算沒改動
@@ -93,7 +107,7 @@ final class PotteryModel {
     /// 全新的泥團。前一件作品進復原紀錄，按錯還可以退回
     func startNew() {
         record(snapshot)
-        radii = Preset.clay.radii
+        setProfile(Preset.clay.curve)
         baseShape = .circle
         twist = 0
         glaze = .clay
@@ -121,6 +135,8 @@ final class PotteryModel {
         var ridges: Bool
         var tilesAround: Int
         var tilesUp: Int
+        var profile: ProfileCurve?
+        var height: Float
     }
 
     private static let historyLimit = 60
@@ -134,7 +150,7 @@ final class PotteryModel {
 
     private var snapshot: Snapshot {
         Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, ridges: ridges,
-                 tilesAround: tilesAround, tilesUp: tilesUp)
+                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height)
     }
 
     private func restore(_ s: Snapshot) {
@@ -147,6 +163,8 @@ final class PotteryModel {
         ridges = s.ridges
         tilesAround = s.tilesAround
         tilesUp = s.tilesUp
+        profile = s.profile
+        height = s.height
     }
 
     private func record(_ before: Snapshot) {
@@ -213,7 +231,7 @@ final class PotteryModel {
         var profileLength: Float = 0
         for i in 1..<radii.count {
             let dr = radii[i] - radii[i - 1]
-            let dy = Self.height / Float(radii.count - 1)
+            let dy = height / Float(radii.count - 1)
             profileLength += (dr * dr + dy * dy).squareRoot()
         }
         let tileWidth = meanCircumference / Float(tilesAround)
@@ -226,14 +244,23 @@ final class PotteryModel {
     func makeDocument() -> PotteryDocument {
         PotteryDocument(radii: radii, baseShape: baseShape, twist: twist, glaze: glaze, pattern: pattern,
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
-                        photo: photo?.jpegData(compressionQuality: 0.85))
+                        photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
     /// saved 為 false 時（接續自動暫存的作品）仍算「有改動還沒存」
     func load(_ document: PotteryDocument, name: String? = nil, url: URL? = nil, saved: Bool = true) {
         record(snapshot)
-        radii = document.radii.map { min(max($0, Self.minRadius), Self.maxRadius) }
+        // 有曲線（而且資料正確）就用曲線重新算半徑；舊檔或手捏的作品只有半徑
+        let curve = document.profile.map { ProfileCurve(anchors: $0) }
+        if let curve, curve.isValid(heights: Self.minHeight...Self.maxHeight) {
+            setProfile(curve)
+        } else {
+            profile = nil
+            // 舊檔沒有高度，就是原本固定的 0.3 公尺
+            height = min(max(document.height ?? Self.defaultHeight, Self.minHeight), Self.maxHeight)
+            radii = document.radii.map { min(max($0, Self.minRadius), Self.maxRadius) }
+        }
         baseShape = document.baseShape
         twist = min(max(document.twist, -Self.maxTwist), Self.maxTwist)
         glaze = document.glaze
@@ -343,7 +370,7 @@ final class PotteryModel {
     @ObservationIgnored private var lastBrush: (height: Float, radius: Float)?
 
     func surfaceRadius(atHeight y: Float) -> Float {
-        let position = min(max(y / Self.height, 0), 1) * Float(Self.sliceCount - 1)
+        let position = min(max(y / height, 0), 1) * Float(Self.sliceCount - 1)
         let lower = Int(position)
         let upper = min(lower + 1, Self.sliceCount - 1)
         return radii[lower] + (radii[upper] - radii[lower]) * (position - Float(lower))
@@ -358,11 +385,12 @@ final class PotteryModel {
     /// 手指移動到高度 y、離轉軸 fingerRadius：沿著手指的軌跡把陶壁推過去
     func sculpt(atHeight y: Float, fingerRadius: Float) {
         commitStrokeStart()
+        profile = nil   // 手捏過就不再是曲線
         let target = min(max(fingerRadius + grabOffset, Self.minRadius), Self.maxRadius)
         let from = lastBrush ?? (y, target)
         lastBrush = (y, target)
 
-        let layerHeight = Self.height / Float(Self.sliceCount - 1)
+        let layerHeight = height / Float(Self.sliceCount - 1)
         let distance: Float = abs(y - from.height)
         let stepSize: Float = layerHeight * 0.5
         let steps: Int = max(1, Int((distance / stepSize).rounded(.up)))
@@ -378,7 +406,7 @@ final class PotteryModel {
     /// 這樣手指軌跡上比一層還細的轉折也不會被前後的事件抹平，造型才會貼著畫出的曲線
     private func paint(_ values: inout [Float], atHeight y: Float, radius: Float) {
         let n = Self.sliceCount
-        let center = y / (Self.height / Float(n - 1))
+        let center = y / (height / Float(n - 1))
         for i in max(0, Int(center))...min(n - 1, Int(center) + 1) {
             let distance = abs(Float(i) - center)
             let weight = min(max(1.6 * (1 - distance), 0), 1)
@@ -388,7 +416,72 @@ final class PotteryModel {
 
     func apply(_ preset: Preset) {
         record(snapshot)
-        radii = preset.radii
+        setProfile(preset.curve)
+    }
+
+    // MARK: 貝氏曲線
+
+    private func setProfile(_ curve: ProfileCurve) {
+        profile = curve
+        // 最頂的錨點有多高，陶器就有多高
+        height = curve.height
+        radii = curve.radii(layers: Self.sliceCount, minRadius: Self.minRadius, maxRadius: Self.maxRadius)
+    }
+
+    @ObservationIgnored private var fitCache: (radii: [Float], curve: ProfileCurve)?
+
+    /// 畫面上要顯示、可以拉的曲線。手捏過的形狀沒有曲線，就先估一條近似的給使用者看，
+    /// 真的拉了才換成曲線（那一刻形狀會稍微變一點，可以退回）
+    var editableProfile: ProfileCurve {
+        if let profile { return profile }
+        if let cache = fitCache, cache.radii == radii { return cache.curve }
+        let curve = ProfileCurve.fit(radii: radii, height: height)
+        fitCache = (radii, curve)
+        return curve
+    }
+
+    /// 拖曳錨點（拖一次算一步，和手捏一樣用 beginStroke / endStroke 包起來）
+    func moveAnchor(_ i: Int, to point: SIMD2<Float>) {
+        var curve = editableProfile
+        guard curve.anchors.indices.contains(i) else { return }
+        commitStrokeStart()
+        curve.moveAnchor(i, to: point, minRadius: Self.minRadius, maxRadius: Self.maxRadius, topHeights: Self.minHeight...Self.maxHeight)
+        setProfile(curve)
+    }
+
+    func moveHandle(_ i: Int, outgoing: Bool, to point: SIMD2<Float>) {
+        var curve = editableProfile
+        guard curve.anchors.indices.contains(i) else { return }
+        commitStrokeStart()
+        curve.moveHandle(i, outgoing: outgoing, to: point)
+        setProfile(curve)
+    }
+
+    /// 在曲線上加錨點，回傳新錨點的索引
+    func insertAnchor(segment k: Int, t: Float) -> Int? {
+        var curve = editableProfile
+        guard let index = curve.insert(segment: k, t: t) else { return nil }
+        record(snapshot)
+        setProfile(curve)
+        return index
+    }
+
+    func removeAnchor(_ i: Int) {
+        var curve = editableProfile
+        guard i > 0, i < curve.count - 1, curve.count > ProfileCurve.minAnchors else { return }
+        record(snapshot)
+        curve.remove(i)
+        setProfile(curve)
+    }
+
+    func setAnchorCorner(_ i: Int, _ corner: Bool) {
+        var curve = editableProfile
+        guard curve.anchors.indices.contains(i) else { return }
+        let anchor = curve.anchors[i]
+        if corner ? anchor.corner : (anchor.isAuto && !anchor.corner) { return }
+        record(snapshot)
+        if corner { curve.makeCorner(i) } else { curve.makeAuto(i) }
+        setProfile(curve)
     }
 
     enum Preset: CaseIterable, Identifiable {
@@ -414,28 +507,24 @@ final class PotteryModel {
             }
         }
 
-        var radii: [Float] {
-            let n = PotteryModel.sliceCount
-            return (0..<n).map { i in
-                let t = Float(i) / Float(n - 1)
-                switch self {
-                case .clay:
-                    return 0.10
-                case .cup:
-                    return 0.08 + 0.02 * t
-                case .bowl:
-                    return 0.07 + 0.13 * pow(t, 0.6)
-                case .vase:
-                    let belly = 0.09 * (1 + 0.6 * sin(.pi * t))
-                    let neck = smoothstep(0.7, 0.95, t)
-                    return belly * (1 - 0.55 * neck)
-                }
+        /// 預設造型的輪廓曲線（半徑、高度，公尺）。控制桿都是自動算的
+        var curve: ProfileCurve {
+            typealias A = ProfileCurve.Anchor
+            let h = PotteryModel.defaultHeight
+            switch self {
+            case .clay:
+                return ProfileCurve(anchors: [A(0.10, 0), A(0.10, h / 2), A(0.10, h)])
+            case .cup:
+                return ProfileCurve(anchors: [A(0.08, 0), A(0.09, h / 2), A(0.10, h)])
+            case .bowl:
+                return ProfileCurve(anchors: [A(0.07, 0), A(0.15, 0.11), A(0.20, h)])
+            case .vase:
+                return ProfileCurve(anchors: [A(0.09, 0), A(0.145, 0.12), A(0.07, 0.25), A(0.05, h)])
             }
         }
 
-        private func smoothstep(_ a: Float, _ b: Float, _ x: Float) -> Float {
-            let t = min(max((x - a) / (b - a), 0), 1)
-            return t * t * (3 - 2 * t)
+        var radii: [Float] {
+            curve.radii(layers: PotteryModel.sliceCount, minRadius: PotteryModel.minRadius, maxRadius: PotteryModel.maxRadius)
         }
     }
 
@@ -514,6 +603,7 @@ final class PotteryModel {
 /// 擠出一件陶器所需的資料（相同就不用重建）
 struct VesselSpec: Equatable {
     var radii: [Float]
+    var height: Float
     var sides: Int
     var twist: Float
     var tiles: TileSpec?

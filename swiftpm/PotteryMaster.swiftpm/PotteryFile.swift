@@ -27,6 +27,10 @@ struct PotteryDocument: Codable {
     var tilesUp: Int
     /// 照片貼紙用的照片（JPEG；JSON 裡自動變成 base64）
     var photo: Data?
+    /// 貝氏曲線的錨點（舊檔、手捏的作品沒有）。radii 仍然照存，舊版 App 也打得開
+    var profile: [ProfileCurve.Anchor]?
+    /// 陶器的高度（公尺）。舊檔沒有，載入時用原本固定的 0.3
+    var height: Float?
 
     enum LoadError: LocalizedError {
         case unreadable, newerVersion, badShape

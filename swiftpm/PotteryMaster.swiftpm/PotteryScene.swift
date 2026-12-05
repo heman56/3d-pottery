@@ -59,7 +59,9 @@ final class PotteryScene {
 
     private static let baseThickness: Float = 0.012
     private static let wall: Float = 0.88   // 內壁 / 外壁 的大小比例
-    private static let lookAt: SIMD3<Float> = [0, 0.12, 0]
+    /// 相機看的點：陶器高度的 4 成（預設 0.3 公尺高的陶器是 0.12）。高度改變時慢慢移過去
+    private var lookAt: SIMD3<Float> = [0, 0.12, 0]
+    private var targetLookAt: SIMD3<Float> = [0, 0.12, 0]
 
     /// 只在模擬器使用（見 rebuild）
     private let cavity = ModelEntity()
@@ -109,6 +111,16 @@ final class PotteryScene {
         targetPose = pose
     }
 
+    /// 陶器高度改變後，讓相機看向新的中段。拖曳最頂的錨點時先不要移（畫面一動，手指底下的點就跑掉了），
+    /// 放開手指再移；immediately 為 true 時直接就位（App 剛開啟時）
+    func setFocusHeight(_ height: Float, immediately: Bool = false) {
+        targetLookAt = [0, height * 0.4, 0]
+        if immediately {
+            lookAt = targetLookAt
+            applyCamera()
+        }
+    }
+
     /// 以螢幕的短邊為準固定視角（44°），直立的 iPhone 與橫放的 iPad 看到的陶器大小才差不多。
     /// 一律用「垂直」視角，由長寬比換算：unproject（手指位置轉成 3D 座標）只認垂直視角，
     /// 若改用水平視角，畫面和手勢會對不上，手指點到的半徑會偏小
@@ -151,14 +163,33 @@ final class PotteryScene {
         return r * r / horizontalDistance
     }
 
+    /// 畫面右方在 3D 空間裡的方向（水平、垂直於視線）
+    private var screenRight: SIMD3<Float> {
+        SIMD3<Float>(cos(currentPose.yaw), 0, -sin(currentPose.yaw))
+    }
+
+    /// 輪廓上的一點（半徑、高度）→ 螢幕座標。side = 1 畫在陶器右邊，-1 畫在左邊（鏡像）。
+    /// 和 profilePoint 一樣把點往相機移到外緣切點的位置，曲線才會貼著畫面上陶器的邊
+    func screenPoint(_ p: SIMD2<Float>, side: Float) -> CGPoint? {
+        let toward = SIMD3<Float>(sin(currentPose.yaw), 0, cos(currentPose.yaw)) * tangentDepth(radius: abs(p.x))
+        let world = screenRight * (p.x * side) + SIMD3<Float>(0, p.y, 0) + toward
+        return content?.project(point: world, to: .local)
+    }
+
+    /// 螢幕座標 → 輪廓上的（半徑、高度）。depthRadius：用哪個半徑估外緣切點的深度
+    func profileCoordinates(at point: CGPoint, side: Float, depthRadius: Float) -> SIMD2<Float>? {
+        guard let p = profilePoint(at: point, towardCamera: tangentDepth(radius: depthRadius)) else { return nil }
+        return [simd_dot(p, screenRight) * side, p.y]
+    }
+
     /// 目前的相機是不是太陡（從正上方看），陡到無法塑形
     var isTooSteepToSculpt: Bool { currentPose.pitch > 1.2 }
 
     private func applyCamera() {
         let pose = currentPose
         let direction = SIMD3<Float>(sin(pose.yaw) * cos(pose.pitch), sin(pose.pitch), cos(pose.yaw) * cos(pose.pitch))
-        var target = Self.lookAt
-        let position = Self.lookAt + direction * pose.distance
+        var target = lookAt
+        let position = lookAt + direction * pose.distance
 
         // 相機位置不動，只讓視線往下傾斜：畫面上的陶器整個往上移，而看陶器的角度（杯口的橢圓）不變。
         // 如果連相機一起平移，面板很高的 iPhone 上相機會降到杯口的高度，只看得到杯口的邊
@@ -176,7 +207,7 @@ final class PotteryScene {
         }
         camera.look(at: target, from: position, upVector: upVector, relativeTo: nil)
 
-        let backdropPosition = Self.lookAt - direction * 1.8
+        let backdropPosition = lookAt - direction * 1.8
         backdrop.look(at: backdropPosition - direction, from: backdropPosition, relativeTo: nil)
     }
 
@@ -189,6 +220,7 @@ final class PotteryScene {
         currentPose.yaw += (targetPose.yaw - currentPose.yaw) * k
         currentPose.pitch += (targetPose.pitch - currentPose.pitch) * k
         currentPose.distance += (targetPose.distance - currentPose.distance) * k
+        lookAt += (targetLookAt - lookAt) * k
         // 選單收合／展開時，陶器順著面板的高度變化慢慢滑到新的中央
         topInset += (targetTopInset - topInset) * k
         bottomInset += (targetBottomInset - bottomInset) * k
@@ -521,7 +553,7 @@ final class PotteryScene {
     /// 陶器的網格資料（頂點、法線、UV、三角形與每個三角形的材質）。畫面上的 MeshResource 和匯出的 .glb 共用
     static func makeGeometry(_ spec: VesselSpec) -> VesselGeometry {
         let layers = spec.radii.count
-        let height = PotteryModel.height
+        let height = spec.height
         let columns = makeColumns(sides: spec.sides)
         let strips = (0..<(columns.count - 1)).filter { columns[$0].segment == columns[$0 + 1].segment }
 
@@ -671,7 +703,7 @@ final class PotteryScene {
         // 輪廓與陶壁相同（含圓弧倒角）；欄是頭尾重複的一圈，扇形的三角形就沿著它排
         let outline = makeColumns(sides: spec.sides).map(\.unit)
         let radius = spec.radii[spec.radii.count - 1] * wall * 0.98
-        let y = PotteryModel.height - 0.002
+        let y = spec.height - 0.002
         let cosTwist = cos(spec.twist), sinTwist = sin(spec.twist)
         var positions: [SIMD3<Float>] = [[0, y, 0]]
         var indices: [UInt32] = []
