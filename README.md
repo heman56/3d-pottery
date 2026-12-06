@@ -1,12 +1,12 @@
 # 製陶大師
 
-一個給學生玩的 3D 拉坯小遊戲：用手指在轉盤上捏出陶器，換花紋、上釉、入窯燒製，最後存檔或匯出 3D 模型。
+一個給學生玩的 3D 拉坯小遊戲：用手指在轉盤上捏出陶器，加上圈足、蓋子、把手、壺嘴（做得出一把茶壺），換花紋、上釉、入窯燒製，最後存檔或匯出 3D 模型。
 使用 Swift、SwiftUI、RealityKit 製作，可在 iPad、iPhone 和 Mac（Mac Catalyst）上執行。
 
 ## 學生
 
 - [下載與開啟說明](docs/student-guide.md)：下載 `PotteryMaster.swiftpm.zip`，用 Swift Playgrounds 在 iPad 上打開
-- [操作手冊](docs/manual.md)：怎麼捏、上花紋、燒、存檔
+- [操作手冊](docs/manual.md)：怎麼捏、加配件、上花紋、燒、存檔
 
 ## 專案結構
 

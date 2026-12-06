@@ -63,7 +63,7 @@ extension PotteryScene {
         // (1) 外面（上釉、有花紋）：直立的蓋緣 → 頂面 → 頂上的平面（頂端不在中心時）
         var outer: [[SIMD2<Float>]] = [[[edge, 0], [edge, band]], samples.map { [$0.x, $0.y + band] }]
         if topRadius > 0.0005 { outer.append([[topRadius, topY], [0, topY]]) }
-        revolve(outer, columns: columns, twist: spec.twist, tiles: spec.tiles, into: &mesh)
+        revolve(outer, columns: columns, twist: spec.twist, tiles: spec.tiles, shift: spec.patternShift, into: &mesh)
 
         // (2) 紐：一律是圓的，和蓋子同一個材質
         let top = addKnob(lid, edge: edge, base: topY, surfaceHeight: surfaceHeight, twist: spec.twist, into: &mesh)
@@ -84,7 +84,7 @@ extension PotteryScene {
         } else {
             under.append([[0, 0], [edge, 0]])
         }
-        revolve(under, columns: columns, twist: spec.twist, tiles: spec.tiles, into: &mesh)
+        revolve(under, columns: columns, twist: spec.twist, tiles: spec.tiles, shift: spec.patternShift, into: &mesh)
         return (mesh.geometry, fit, top)
     }
 
@@ -162,7 +162,8 @@ extension PotteryScene {
     /// 把幾段折線（x = 外接圓半徑、y = 高度，公尺）繞轉軸轉一圈，做成曲面。
     /// 法線在折線前進方向的右手邊：往上走的外壁朝外、往中心走的頂面朝上、往下走的內壁朝軸心。
     /// 每一段各自算法線，段與段之間是尖角。v 依整條折線的長度從 0 到 1
-    static func revolve(_ pieces: [[SIMD2<Float>]], columns: [Column], twist: Float, tiles: TileSpec?, into mesh: inout MeshBuilder) {
+    static func revolve(_ pieces: [[SIMD2<Float>]], columns: [Column], twist: Float, tiles: TileSpec?, shift: Float = 0,
+                        into mesh: inout MeshBuilder) {
         let strips = (0..<(columns.count - 1)).filter { columns[$0].segment == columns[$0 + 1].segment }
         let cosT = cos(twist), sinT = sin(twist)
         /// 局部的 (x, y) → 世界的 (x, 0, -y)，含扭轉（和陶壁的 point() 相同）
@@ -178,7 +179,7 @@ extension PotteryScene {
             // 輪廓在這一欄的水平外法線（多邊形的平面上垂直於邊）
             var h = simd_length(a) > 1e-9 ? simd_normalize(SIMD2<Float>(a.y, -a.x)) : SIMD2<Float>(1, 0)
             if simd_dot(h, unit) < 0 { h = -h }
-            let u = tiles.map { columns[c].t * Float($0.around) } ?? columns[c].patternU
+            let u = tiles.map { (columns[c].t + shift) * Float($0.around) } ?? columns[c].patternU + shift
             return Frame(direction: world(unit), outward: world(h),
                          around: simd_length(a) > 1e-9 ? simd_normalize(world(a)) : [1, 0, 0],
                          cosine: simd_dot(h, unit), u: u)

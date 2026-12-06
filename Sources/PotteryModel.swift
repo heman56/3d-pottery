@@ -35,8 +35,12 @@ final class PotteryModel {
 
     /// 把手（nil 就是沒有把手）
     private(set) var handle: Handle?
+    /// 圈足（nil 就是平底）
+    private(set) var foot: Foot?
+    /// 壺嘴（nil 就是沒有壺嘴）
+    private(set) var spout: Spout?
 
-    enum EditTarget { case body, lid, handle }
+    enum EditTarget { case body, lid, handle, spout }
     private(set) var glaze: Glaze = .clay
     private(set) var baseShape: BaseShape = .circle
     private(set) var twist: Float = 0
@@ -68,7 +72,10 @@ final class PotteryModel {
         let tiled = (pattern == .photo && photo != nil) || pattern.isTexture
         let tiles = tiled ? TileSpec(around: tilesAround, up: tilesUp) : nil
         return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles,
-                          wallThickness: finish == .glass ? 0.003 : 0.006, ledge: lid?.style == .inset)
+                          wallThickness: finish == .glass ? 0.003 : 0.006, ledge: lid?.style == .inset,
+                          foot: foot?.spec(bottomRadius: radii[0]),
+                          // 有壺嘴時，花紋的中心從正面（壺嘴的位置）轉到側面
+                          patternShift: spout == nil ? 0 : 0.25)
     }
 
     /// 蓋子和壺口怎麼合（沒有蓋子就是 nil）
@@ -93,6 +100,12 @@ final class PotteryModel {
         return spec.height + 0.025
     }
 
+    /// 現在正在拉的是壺嘴的曲線
+    var isEditingSpout: Bool { editTarget == .spout && spout != nil }
+
+    /// 壺嘴實際的曲線：根部貼在壺身表面
+    var spoutCurve: ProfileCurve? { spout?.resolved(spec: spec) }
+
     /// 把手實際的曲線：接點貼在壺身表面
     var handleCurve: ProfileCurve? {
         handle?.resolved(spec: spec, minApex: minBailApex)
@@ -102,6 +115,7 @@ final class PotteryModel {
     var editingCurve: ProfileCurve {
         if isEditingLid, let curve = lidCurve { return curve }
         if isEditingHandle, let curve = handleCurve { return curve }
+        if isEditingSpout, let curve = spoutCurve { return curve }
         return editableProfile
     }
     var mode: Mode = .sculpt
@@ -136,12 +150,14 @@ final class PotteryModel {
         var height: Float
         var lid: Lid?
         var handle: Handle?
+        var foot: Foot?
+        var spout: Spout?
     }
 
     var mark: Mark {
         Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass,
              ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
-             profile: profile, height: height, lid: lid, handle: handle)
+             profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout)
     }
 
     /// 有改動還沒存。退回到存檔時的樣子就又算沒改動
@@ -173,6 +189,8 @@ final class PotteryModel {
         tilesUp = 2
         lid = nil
         handle = nil
+        foot = nil
+        spout = nil
         editTarget = .body
         lidOpen = false
         markSaved(name: nil, url: nil)
@@ -197,6 +215,8 @@ final class PotteryModel {
         var height: Float
         var lid: Lid?
         var handle: Handle?
+        var foot: Foot?
+        var spout: Spout?
     }
 
     private static let historyLimit = 60
@@ -210,7 +230,7 @@ final class PotteryModel {
 
     private var snapshot: Snapshot {
         Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass, ridges: ridges,
-                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle)
+                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout)
     }
 
     private func restore(_ s: Snapshot) {
@@ -228,11 +248,14 @@ final class PotteryModel {
         height = s.height
         lid = s.lid
         handle = s.handle
+        foot = s.foot
+        spout = s.spout
         if lid == nil {
             lidOpen = false
             if editTarget == .lid { editTarget = .body }
         }
         if handle == nil && editTarget == .handle { editTarget = .body }
+        if spout == nil && editTarget == .spout { editTarget = .body }
     }
 
     private func record(_ before: Snapshot) {
@@ -319,7 +342,7 @@ final class PotteryModel {
         PotteryDocument(radii: radii, baseShape: baseShape, twist: twist, glaze: glaze, pattern: pattern,
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
                         photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height,
-                        glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle)
+                        glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle, foot: foot, spout: spout)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
@@ -353,6 +376,8 @@ final class PotteryModel {
         // 舊檔沒有蓋子
         lid = document.lid?.validated()
         handle = document.handle?.validated()
+        foot = document.foot?.validated()
+        spout = document.spout?.validated()
         editTarget = .body
         lidOpen = false
         fileName = name
@@ -546,6 +571,8 @@ final class PotteryModel {
             lid?.anchors = curve.anchors
         } else if isEditingHandle {
             handle?.anchors = curve.anchors
+        } else if isEditingSpout {
+            spout?.anchors = curve.anchors
         } else {
             setProfile(curve)
         }
@@ -559,6 +586,9 @@ final class PotteryModel {
         if isEditingHandle, let handle {
             commitStrokeStart()
             moveHandleAnchor(i, of: handle, in: &curve, to: point)
+        } else if isEditingSpout {
+            commitStrokeStart()
+            moveSpoutAnchor(i, in: &curve, to: point)
         } else if isEditingLid {
             guard i > 0, let fit = lidFit else { return }
             commitStrokeStart()
@@ -645,6 +675,27 @@ final class PotteryModel {
         lid?.knobHeight = min(max(value, 0), 1)
     }
 
+    // MARK: 圈足
+
+    func setFootEnabled(_ on: Bool) {
+        guard on != (foot != nil) else { return }
+        record(snapshot)
+        foot = on ? Foot() : nil
+    }
+
+    /// 圈足的高度、寬度滑桿：拖一次算一步
+    func setFootHeight(_ value: Float) {
+        guard foot != nil else { return }
+        commitStrokeStart()
+        foot?.height = min(max(value, 0), 1)
+    }
+
+    func setFootWidth(_ value: Float) {
+        guard foot != nil else { return }
+        commitStrokeStart()
+        foot?.width = min(max(value, 0), 1)
+    }
+
     // MARK: 把手
 
     /// 把手的錨點：接點只能沿著壺身上下滑；提梁的頂端在轉軸上、一定高過蓋子；其他錨點自由拉
@@ -698,6 +749,68 @@ final class PotteryModel {
         guard handle != nil else { return }
         commitStrokeStart()
         handle?.width = min(max(value, 0), 1)
+    }
+
+    // MARK: 壺嘴
+
+    /// 壺嘴的錨點：根部只能沿著壺身上下滑；嘴口靠近口沿的高度時自動對齊（三山齊）；其他錨點自由拉
+    private func moveSpoutAnchor(_ i: Int, in curve: inout ProfileCurve, to point: SIMD2<Float>) {
+        let n = curve.count
+        if i == 0 {
+            let heights = Spout.baseHeights(spec)
+            let y = min(max(point.y, heights.lowerBound), min(heights.upperBound, curve.anchors[1].point.y - Spout.gap))
+            curve.anchors[0].point = [spec.surfaceDistance(at: y, direction: Spout.direction), y]
+            return
+        }
+        var target = point
+        if i == n - 1 {
+            let rim = spec.rimTop
+            if abs(target.y - rim) < Spout.snapDistance { target.y = rim }
+        }
+        curve.moveAnchor(i, to: target, minRadius: 0, maxRadius: 0.6, topHeights: 0...1)
+    }
+
+    /// 嘴口和口沿一樣高（三山齊）
+    var spoutLevelWithRim: Bool {
+        guard let tip = spout?.anchors.last else { return false }
+        return abs(tip.point.y - spec.rimTop) < 0.0005
+    }
+
+    /// 加上壺嘴、換種類或拿掉（nil）。換種類時換成那一種的預設形狀，粗細與出水孔沿用
+    func setSpoutKind(_ kind: Spout.Kind?) {
+        guard kind != spout?.kind else { return }
+        record(snapshot)
+        if let kind {
+            var newSpout = Spout(kind: kind, spec: spec)
+            if let old = spout {
+                newSpout.holes = old.holes
+                newSpout.thickness = old.thickness
+                newSpout.tip = old.tip
+            }
+            spout = newSpout
+        } else {
+            spout = nil
+            if editTarget == .spout { editTarget = .body }
+        }
+    }
+
+    func setSpoutHoles(_ holes: Spout.Holes) {
+        guard let current = spout, current.holes != holes else { return }
+        record(snapshot)
+        spout?.holes = holes
+    }
+
+    /// 粗細、嘴口滑桿：拖一次算一步
+    func setSpoutThickness(_ value: Float) {
+        guard spout != nil else { return }
+        commitStrokeStart()
+        spout?.thickness = min(max(value, 0), 1)
+    }
+
+    func setSpoutTip(_ value: Float) {
+        guard spout != nil else { return }
+        commitStrokeStart()
+        spout?.tip = min(max(value, 0), 1)
     }
 
     enum Preset: CaseIterable, Identifiable {
@@ -866,6 +979,10 @@ struct VesselSpec: Equatable {
     var wallThickness: Float = 0.006
     /// 嵌蓋要在壺口內做一圈承口
     var ledge = false
+    /// 圈足（nil 就是平底）
+    var foot: FootSpec?
+    /// 花紋的 u 往後挪多少（一圈是 1）：有壺嘴時把花紋中心轉到側面
+    var patternShift: Float = 0
 }
 
 /// 照片拼貼：繞一圈、從底到口各幾張（整數）。張數改變時，網格的 UV 要重算

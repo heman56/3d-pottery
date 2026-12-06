@@ -70,11 +70,11 @@ extension PotteryScene {
 
     /// 把手比杯壁粗，斜斜插進壺壁時，管子的側面和封口會穿出內壁、從壺裡看得到。
     /// 跑進壺裡面的頂點一律推回內壁外面一點點（藏在杯壁裡），從內側就看不到了
-    private static func hideInsideWall(_ geometry: inout VesselGeometry, spec: VesselSpec) {
+    static func hideInsideWall(_ geometry: inout VesselGeometry, spec: VesselSpec) {
         let outline = spec.sides > 0 ? makeColumns(sides: spec.sides).map(\.unit) : nil
         let scales = spec.innerScales
         let margin = min(0.0008, spec.wallThickness * 0.2)
-        let floor: Float = 0.012   // 內底的高度（底下是實心的）
+        let floor = spec.floorHeight   // 內底的高度（底下是實心的）
         for i in geometry.positions.indices {
             let p = geometry.positions[i]
             // 口沿的半圓比杯壁頂端高一點：接得很靠近口沿時，從上面也不能看到穿出來的部分

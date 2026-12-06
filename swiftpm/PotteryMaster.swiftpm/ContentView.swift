@@ -39,8 +39,10 @@ struct ContentView: View {
     @State private var headerFrame = CGRect.zero
     @State private var controlsFrame = CGRect.zero
     @State private var pickedItem: PhotosPickerItem?
-    /// 選單收起來時，3D 畫面可以用更大的空間；塑形／檢視兩個模式的按鈕仍然留著。記住使用者的選擇
-    @AppStorage("menuCollapsed") private var menuCollapsed = false
+    /// 選單分成四類（形狀／配件／花紋／質感），一次只展開一類，再點一次就收起來，空間留給轉盤。
+    /// 記住使用者上次開的是哪一類（空字串是全部收起來）、配件選到哪一個
+    @AppStorage("menuSection") private var menuSectionName = ""
+    @AppStorage("menuPart") private var menuPartName = MenuPart.lid.rawValue
 
     private static let brown = Color(red: 0.45, green: 0.25, blue: 0.12)
 
@@ -51,7 +53,9 @@ struct ContentView: View {
             sceneView
             if isEditingCurve {
                 CurveOverlay(curve: model.editingCurve, selected: validSelection, scene: scene, isLid: model.isEditingLid,
-                             planar: model.isEditingHandle, sides: curveSides)
+                             planar: curvePlanar, sides: curveSides,
+                             guide: model.isEditingSpout ? model.spec.rimTop : nil,
+                             guideStart: model.spec.surfaceDistance(at: model.height, direction: [-1, 0, 0]))
                     .ignoresSafeArea()
             }
             overlayView
@@ -73,6 +77,7 @@ struct ContentView: View {
             scene.rebuild(model.spec)
             scene.setLid(model.lid, spec: model.spec)
             scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
+            scene.setSpout(model.spout, curve: model.spoutCurve, spec: model.spec, holes: model.finish != .glass)
             scene.setFocusHeight(model.height, immediately: true)
             await scene.loadTextures()
             await scene.prepareRidgeSeed(model.nextRidgeSeed)
@@ -90,6 +95,7 @@ struct ContentView: View {
                 scene.rebuild(model.spec)
                 scene.setLid(model.lid, spec: model.spec)
                 updateHandle()
+                updateSpout()
             }
             // 拖曳中不移相機，放開時（curveDragEnded）再移
             .onChange(of: model.height) { if curveGrab == nil { scene.setFocusHeight(model.height) } }
@@ -106,7 +112,8 @@ struct ContentView: View {
                 updateHandle()   // 提梁要高過蓋子
             }
             .onChange(of: model.handle) { updateHandle() }
-            .onChange(of: handleAlignKey) { scene.setHandleEditing(isEditingHandle ? model.handle?.direction : nil) }
+            .onChange(of: model.spout) { updateSpout() }
+            .onChange(of: handleAlignKey) { scene.setHandleEditing(alignDirection) }
             .onChange(of: model.lidOpen) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
             .onChange(of: isEditingLid) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
             .onChange(of: model.editTarget) { selectedAnchor = nil }
@@ -116,9 +123,21 @@ struct ContentView: View {
         scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
     }
 
-    /// 拉把手的曲線時，轉盤要轉到把手的方向停住；換了把手種類（方向不同）也要重轉
+    private func updateSpout() {
+        scene.setSpout(model.spout, curve: model.spoutCurve, spec: model.spec, holes: model.finish != .glass)
+    }
+
+    /// 拉把手、壺嘴的曲線時，轉盤要轉到它的方向停住；換了把手種類（方向不同）也要重轉
     private var handleAlignKey: String {
-        isEditingHandle ? (model.handle?.kind.rawValue ?? "") : ""
+        if isEditingHandle { return model.handle?.kind.rawValue ?? "" }
+        if isEditingCurve && model.isEditingSpout { return "spout" }
+        return ""
+    }
+
+    private var alignDirection: SIMD3<Float>? {
+        if isEditingHandle { return model.handle?.direction }
+        if isEditingCurve && model.isEditingSpout { return Spout.direction }
+        return nil
     }
 
     /// 花紋、照片、釉色、質感、拉坯紋改變時，更新材質
@@ -142,7 +161,7 @@ struct ContentView: View {
     private func withLayoutObservers<V: View>(_ view: V) -> some View {
         view
             // 選單收合／展開的動畫結束後，再重算一次陶器的位置，避免動畫途中量到的高度留下來
-            .onChange(of: menuCollapsed) {
+            .onChange(of: menuSectionName) {
                 Task {
                     try? await Task.sleep(for: .milliseconds(450))
                     updateInsets()
@@ -313,7 +332,8 @@ struct ContentView: View {
             Button("匯出 3D 模型（.glb）", systemImage: "cube") {
                 let input = GLBExport.Input(spec: model.spec, glaze: model.glaze, pattern: model.pattern,
                                             finish: model.finish, glass: model.glass, lid: model.lid,
-                                            handle: model.handle, handleCurve: model.handleCurve, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
+                                            handle: model.handle, handleCurve: model.handleCurve,
+                                            spout: model.spout, spoutCurve: model.spoutCurve, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
                     return
@@ -489,7 +509,8 @@ struct ContentView: View {
         case .sculpt where model.camera.pitch > 1.2:
             "從上面看不能塑形，換個角度吧！"
         case .sculpt:
-            model.isEditingHandle ? "拖曳圓點改變把手的形狀，兩端的點沿著壺身滑動"
+            model.isEditingSpout ? "拖曳圓點改變壺嘴，嘴口拉到虛線就和口沿一樣高（三山齊）"
+                : model.isEditingHandle ? "拖曳圓點改變把手的形狀，兩端的點沿著壺身滑動"
                 : model.isEditingLid ? "拖曳圓點改變蓋子的形狀，點一下曲線加一個點"
                 : model.tool == .curve ? "拖曳圓點改變輪廓，點一下曲線加一個點" : "用手指在轉盤上拖曳，推出你想要的形狀！"
         case .look:
@@ -545,14 +566,18 @@ struct ContentView: View {
     }
 
     /// 用曲線塑形：選了「拉曲線」，或正在改蓋子（蓋子只能拉曲線）
-    private var usesCurve: Bool { model.tool == .curve || model.isEditingLid || model.isEditingHandle }
+    private var usesCurve: Bool { model.tool == .curve || model.isEditingLid || model.isEditingHandle || model.isEditingSpout }
+
+    /// 把手、壺嘴的曲線畫在通過轉軸的平面上
+    private var curvePlanar: Bool { model.isEditingHandle || model.isEditingSpout }
 
     /// 正在拉把手的曲線：轉盤停在把手的方向
     private var isEditingHandle: Bool { isEditingCurve && model.isEditingHandle }
 
     /// 曲線畫在哪一邊：側把只有右邊；提梁、雙耳左右對稱，兩邊都畫
     private var curveSides: [Float] {
-        model.isEditingHandle && model.handle?.kind == .side ? [1] : [-1, 1]
+        if model.isEditingSpout { return [1] }
+        return model.isEditingHandle && model.handle?.kind == .side ? [1] : [-1, 1]
     }
 
     /// 正在拉蓋子的曲線：蓋子抬起來
@@ -575,7 +600,7 @@ struct ContentView: View {
         if !curvePressChecked {
             curvePressChecked = true
             if let hit = CurveHitTest.target(at: value.startLocation, curve: curve, selected: validSelection, offset: offset,
-                                             planar: model.isEditingHandle, sides: curveSides, scene: scene) {
+                                             planar: curvePlanar, sides: curveSides, scene: scene) {
                 curveGrab = CurveGrab(target: hit.target, side: hit.side,
                                       offset: CGSize(width: hit.screen.x - value.startLocation.x, height: hit.screen.y - value.startLocation.y))
                 if case .anchor(let i) = hit.target { selectedAnchor = i }
@@ -592,14 +617,14 @@ struct ContentView: View {
         case .anchor(let i):
             guard curve.anchors.indices.contains(i),
                   let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: curve.anchors[i].point.x,
-                                                   planar: model.isEditingHandle) else { return }
+                                                   planar: curvePlanar) else { return }
             model.moveAnchor(i, to: [p.x, p.y - offset])
         case .handle(let i, let outgoing):
             guard curve.anchors.indices.contains(i) else { return }
             let control = curve.controlPoints(i)
             let depth = (outgoing ? control.out : control.in)?.x ?? curve.anchors[i].point.x
             guard let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: max(depth, 0),
-                                                   planar: model.isEditingHandle) else { return }
+                                                   planar: curvePlanar) else { return }
             model.moveHandle(i, outgoing: outgoing, to: [p.x, p.y - offset])
         }
     }
@@ -615,7 +640,7 @@ struct ContentView: View {
               hypot(value.translation.width, value.translation.height) < 8 else { return }
         let curve = model.editingCurve
         if let hit = CurveHitTest.segment(at: value.location, curve: curve, offset: curveOffset,
-                                          planar: model.isEditingHandle, sides: curveSides, scene: scene),
+                                          planar: curvePlanar, sides: curveSides, scene: scene),
            let index = model.insertAnchor(segment: hit.segment, t: hit.t) {
             selectedAnchor = index
         } else {
@@ -635,16 +660,17 @@ struct ContentView: View {
     /// 選到錨點時再加上圓滑、尖角、刪除
     private var sculptToolRow: some View {
         HStack(spacing: 8) {
-            if model.lid != nil || model.handle != nil {
+            if partCount > 0 {
                 Picker("要改哪裡", selection: editTargetBinding) {
                     Text("壺身").tag(PotteryModel.EditTarget.body)
                     if model.lid != nil { Text("蓋子").tag(PotteryModel.EditTarget.lid) }
                     if model.handle != nil { Text("把手").tag(PotteryModel.EditTarget.handle) }
+                    if model.spout != nil { Text("壺嘴").tag(PotteryModel.EditTarget.spout) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: model.lid != nil && model.handle != nil ? 160 : 110)
+                .frame(width: CGFloat(60 + 50 * partCount))
             }
-            if !model.isEditingLid && !model.isEditingHandle {
+            if model.editTarget == .body {
                 Picker("塑形工具", selection: toolBinding) {
                     Label("拉曲線", systemImage: "point.topleft.down.to.point.bottomright.curvepath").tag(PotteryModel.SculptTool.curve)
                     Label("手捏", systemImage: "hand.draw").tag(PotteryModel.SculptTool.hand)
@@ -658,6 +684,11 @@ struct ContentView: View {
         }
         .padding(8)
         .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    /// 有幾個配件可以拉曲線（蓋子、把手、壺嘴）
+    private var partCount: Int {
+        [model.lid != nil, model.handle != nil, model.spout != nil].filter { $0 }.count
     }
 
     private func anchorButtons(_ i: Int) -> some View {
@@ -742,26 +773,85 @@ struct ContentView: View {
         }
     }
 
-    /// 形狀、底面、扭轉、花紋、釉色：可以整個收起來。
-    /// 每一列各自一個屬性，編譯器一次只要推論一小段
-    private var menuBody: some View {
-        VStack(spacing: 10) {
-            presetRow
-            baseShapePicker
-            twistRow
-            lidRows
-            handleRows
-            patternPicker
-            if model.pattern == .photo {
-                photoControls
+    // MARK: 選單的分類
+
+    private var menuSection: MenuSection? { MenuSection(rawValue: menuSectionName) }
+    private var menuPart: MenuPart { MenuPart(rawValue: menuPartName) ?? .lid }
+
+    /// 四個分類的頁籤：點一下展開那一類，再點一次收起來
+    private var sectionTabs: some View {
+        HStack(spacing: 6) {
+            ForEach(MenuSection.allCases) { section in
+                SectionTab(title: section.title, symbol: section.symbol, isOn: menuSection == section) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        menuSectionName = menuSection == section ? "" : section.rawValue
+                    }
+                }
             }
-            texturePicker
-            if model.pattern.isTexture {
-                tileControls
+        }
+    }
+
+    /// 展開的那一類。每一列各自一個屬性，編譯器一次只要推論一小段
+    @ViewBuilder private var sectionContent: some View {
+        switch menuSection {
+        case .shape:
+            VStack(spacing: 10) {
+                presetRow
+                baseShapePicker
+                twistRow
             }
-            finishRow
-            if model.finish == .glass { glassRow }
-            glazeRow
+        case .parts:
+            partsSection
+        case .pattern:
+            VStack(spacing: 10) {
+                patternPicker
+                if model.pattern == .photo {
+                    photoControls
+                }
+                texturePicker
+                if model.pattern.isTexture {
+                    tileControls
+                }
+            }
+        case .finish:
+            VStack(spacing: 10) {
+                finishRow
+                if model.finish == .glass { glassRow }
+                glazeRow
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private var menuPartBinding: Binding<MenuPart> {
+        Binding<MenuPart>(get: { menuPart }, set: { menuPartName = $0.rawValue })
+    }
+
+    private func hasPart(_ part: MenuPart) -> Bool {
+        switch part {
+        case .foot: model.foot != nil
+        case .lid: model.lid != nil
+        case .handle: model.handle != nil
+        case .spout: model.spout != nil
+        }
+    }
+
+    /// 配件：先選圈足／蓋子／把手／壺嘴（加上的打勾），下面只顯示那一個的設定
+    private var partsSection: some View {
+        VStack(spacing: 8) {
+            Picker("配件", selection: menuPartBinding) {
+                ForEach(MenuPart.allCases) { part in
+                    Text(hasPart(part) ? part.title + " ✓" : part.title).tag(part)
+                }
+            }
+            .pickerStyle(.segmented)
+            switch menuPart {
+            case .foot: footRow
+            case .lid: lidRows
+            case .handle: handleRows
+            case .spout: spoutRows
+            }
         }
     }
 
@@ -956,6 +1046,25 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 圈足
+
+    /// 圈足：加不加；加了再調高度、圈的寬度
+    private var footRow: some View {
+        HStack(spacing: 10) {
+            CapsuleButton(title: "圈足", symbol: model.foot == nil ? "plus.circle" : "checkmark.circle.fill",
+                          isOn: model.foot != nil) {
+                model.setFootEnabled(model.foot == nil)
+            }
+            .fixedSize()
+            if let foot = model.foot {
+                knobSlider("高度", value: foot.height) { model.setFootHeight($0) }
+                knobSlider("寬度", value: foot.width) { model.setFootWidth($0) }
+            } else {
+                Spacer()
+            }
+        }
+    }
+
     // MARK: 把手
 
     private var handleKindBinding: Binding<Handle.Kind> {
@@ -1002,6 +1111,53 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 壺嘴
+
+    private var spoutKindBinding: Binding<Spout.Kind> {
+        Binding<Spout.Kind>(get: { model.spout?.kind ?? .curved }, set: { model.setSpoutKind($0) })
+    }
+
+    private var spoutHolesBinding: Binding<Spout.Holes> {
+        Binding<Spout.Holes>(get: { model.spout?.holes ?? .mesh }, set: { model.setSpoutHoles($0) })
+    }
+
+    /// 壺嘴：加不加、哪一種（直嘴／一彎嘴／二彎嘴）；有壺嘴時再選出水孔、粗細與嘴口大小
+    private var spoutRows: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                CapsuleButton(title: "壺嘴", symbol: model.spout == nil ? "plus.circle" : "checkmark.circle.fill",
+                              isOn: model.spout != nil) {
+                    model.setSpoutKind(model.spout == nil ? .curved : nil)
+                }
+                .fixedSize()
+                if model.spout != nil {
+                    Picker("壺嘴", selection: spoutKindBinding) {
+                        ForEach(Spout.Kind.allCases) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            if let spout = model.spout {
+                HStack(spacing: 10) {
+                    // 玻璃看得穿，不畫出水孔
+                    if model.finish != .glass {
+                        Picker("出水孔", selection: spoutHolesBinding) {
+                            ForEach(Spout.Holes.allCases) { holes in
+                                Text(holes.title).tag(holes)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 110)
+                    }
+                    knobSlider("粗細", value: spout.thickness) { model.setSpoutThickness($0) }
+                    knobSlider("嘴口", value: spout.tip) { model.setSpoutTip($0) }
+                }
+            }
+        }
+    }
+
     private var glazeRow: some View {
         HStack(spacing: 12) {
             ForEach(PotteryModel.Glaze.allCases) { glaze in
@@ -1033,15 +1189,11 @@ struct ContentView: View {
                         if model.finish == .matte { model.setFinish(.glossy) }
                     }
                 }
-                ToolButton(title: menuCollapsed ? "展開" : "收合", symbol: menuCollapsed ? "chevron.up" : "chevron.down") {
-                    withAnimation(.easeInOut(duration: 0.25)) { menuCollapsed.toggle() }
-                }
-                // 切換時整顆重新建立，不在動畫中原地改圖示與文字（模擬器上偶爾在更新圖示排版時當掉）
-                .id(menuCollapsed)
             }
 
-            if !menuCollapsed {
-                menuBody
+            sectionTabs
+            if menuSection != nil {
+                sectionContent
                     .transition(.opacity)
             }
         }
@@ -1074,6 +1226,72 @@ private struct FloatingButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
+    }
+}
+
+/// 選單的四個分類
+private enum MenuSection: String, CaseIterable, Identifiable {
+    case shape, parts, pattern, finish
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .shape: "形狀"
+        case .parts: "配件"
+        case .pattern: "花紋"
+        case .finish: "質感"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .shape: "cylinder.split.1x2"
+        case .parts: "puzzlepiece.extension"
+        case .pattern: "paintpalette"
+        case .finish: "sparkles"
+        }
+    }
+}
+
+/// 「配件」裡的四種配件
+private enum MenuPart: String, CaseIterable, Identifiable {
+    case foot, lid, handle, spout
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .foot: "圈足"
+        case .lid: "蓋子"
+        case .handle: "把手"
+        case .spout: "壺嘴"
+        }
+    }
+}
+
+/// 分類頁籤：圖示和文字排成一列，平分整列的寬度；展開的那一類是橘色，旁邊有向下的箭頭
+private struct SectionTab: View {
+    let title: String
+    let symbol: String
+    var isOn = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                Text(title)
+                Image(systemName: isOn ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .font(.system(.subheadline, design: .rounded, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(RoundedRectangle(cornerRadius: 12).fill(isOn ? Color.orange : potteryAccent))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 

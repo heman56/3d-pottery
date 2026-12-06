@@ -3,7 +3,7 @@ import simd
 
 /// 把陶器匯出成 glTF 二進位（.glb），可以直接拖進 Blender。
 /// 單位公尺、Y 軸朝上、逆時針為正面，和畫面上的座標一致；外側、內壁、內底是三個材質（三個 primitive）。
-/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手也是另一個物件（node「Handle」）。
+/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手、壺嘴也各是一個物件（node「Handle」「Spout」）。
 /// 材質對照：baseColor＝釉色×花紋貼圖，roughness／metallic 依質感，亮釉加 KHR_materials_clearcoat，
 /// 發光用 emissive，拉坯紋是 normalTexture。
 /// 玻璃用 alphaMode BLEND（一般檢視器看得到半透明），再加上 KHR_materials_transmission／ior／volume：
@@ -20,6 +20,8 @@ enum GLBExport {
         var lid: Lid?
         var handle: Handle?
         var handleCurve: ProfileCurve?
+        var spout: Spout?
+        var spoutCurve: ProfileCurve?
         var ridges: Bool
         var ridgeSeed: UInt32 = 0
         var photo: UIImage?
@@ -53,16 +55,17 @@ enum GLBExport {
 
         /// 一份網格 → glTF 的 primitive：頂點屬性大家共用，依材質把三角形分組，每組一個 primitive。
         /// SIMD3<Float> 在記憶體裡佔 16 位元組（有補位），glTF 要緊密的 12 位元組，所以先攤平成 Float
-        func primitives(of geometry: VesselGeometry) -> [[String: Any]] {
+        /// layerMaterials：網格的第幾層用第幾號材質（壺嘴的第 2 層是深色的出水孔，不是內底）
+        func primitives(of geometry: VesselGeometry, layerMaterials: [Int] = [0, 1, 2]) -> [[String: Any]] {
             func flat(_ values: [SIMD3<Float>]) -> [Float] { values.flatMap { [$0.x, $0.y, $0.z] } }
             let flippedUVs = geometry.uvs.flatMap { [$0.x, 1 - $0.y] }
             let positionAccessor = binary.addAccessor(flat(geometry.positions), type: "VEC3", target: 34962, bounds: true)
             let normalAccessor = binary.addAccessor(flat(geometry.normals), type: "VEC3", target: 34962)
             let uvAccessor = binary.addAccessor(flippedUVs, type: "VEC2", target: 34962)
             var result: [[String: Any]] = []
-            for materialIndex in 0..<3 {
+            for (layer, materialIndex) in layerMaterials.enumerated() {
                 var indices: [UInt32] = []
-                for face in 0..<geometry.faceMaterials.count where geometry.faceMaterials[face] == UInt32(materialIndex) {
+                for face in 0..<geometry.faceMaterials.count where geometry.faceMaterials[face] == UInt32(layer) {
                     indices += geometry.indices[(3 * face)..<(3 * face + 3)]
                 }
                 guard !indices.isEmpty else { continue }
@@ -147,6 +150,8 @@ enum GLBExport {
             material(name: "Glaze", color: outerColor, finish: input.finish, colorTexture: colorTexture, normalTexture: normalTexture),
             material(name: "Interior", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: isGlass ? nil : normalTexture),
             material(name: "InteriorFloor", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: nil),
+            // 3：壺嘴的出水孔與管子深處（深色）
+            material(name: "SpoutHole", color: glaze.shaded(by: 0.12), finish: .matte, colorTexture: nil, normalTexture: nil),
         ]
 
         // 壺身；有蓋子就再加一個物件，蓋在壺口上（蓋子外面用 0 號材質、底下用 1 號，和壺身成套）
@@ -160,6 +165,11 @@ enum GLBExport {
         if let handle = input.handle, let curve = input.handleCurve {
             meshes.append(["name": "Handle", "primitives": primitives(of: PotteryScene.makeHandleGeometry(handle, curve: curve, spec: input.spec))])
             nodes.append(["name": "Handle", "mesh": meshes.count - 1])
+        }
+        if let spout = input.spout, let curve = input.spoutCurve {
+            let made = PotteryScene.makeSpoutGeometry(spout, curve: curve, spec: input.spec, holes: !isGlass)
+            meshes.append(["name": "Spout", "primitives": primitives(of: made, layerMaterials: [0, 1, 3])])
+            nodes.append(["name": "Spout", "mesh": meshes.count - 1])
         }
 
         var root: [String: Any] = [

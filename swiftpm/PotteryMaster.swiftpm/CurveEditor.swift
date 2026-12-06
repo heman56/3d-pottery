@@ -86,6 +86,9 @@ struct CurveOverlay: View {
     /// 把手：曲線在通過轉軸的平面上；側把只畫右邊
     var planar = false
     var sides: [Float] = [-1, 1]
+    /// 壺嘴：口沿高度的虛線（三山齊），從口沿的左緣（-guideStart）畫到嘴口外面一點
+    var guide: Float?
+    var guideStart: Float = 0
 
     private static let ink = Color(red: 0.45, green: 0.25, blue: 0.12)
     private static let highlight = Color.orange
@@ -94,12 +97,31 @@ struct CurveOverlay: View {
         TimelineView(.animation) { timeline in
             Canvas { context, _ in
                 _ = timeline.date   // 每一幀都重新投影（相機可能正在轉）
+                if let guide { drawGuide(in: &context, height: guide) }
                 for side in sides {
                     draw(in: &context, side: side)
                 }
             }
         }
         .allowsHitTesting(false)
+    }
+
+    /// 三山齊的虛線：嘴口對齊口沿時變成橘色
+    private func drawGuide(in context: inout GraphicsContext, height: Float) {
+        guard let tip = curve.anchors.last?.point,
+              let start = scene.screenPoint([-guideStart, height], side: 1, planar: planar),
+              let end = scene.screenPoint([tip.x + 0.02, height], side: 1, planar: planar) else { return }
+        let level = abs(tip.y - height) < 0.0005
+        var line = Path()
+        line.move(to: start)
+        line.addLine(to: end)
+        let color = level ? Self.highlight : Self.ink
+        context.stroke(line, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+        context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [8, 6]))
+        let label = Text(level ? "三山齊 ✓" : "三山齊")
+            .font(.system(size: 13, weight: .bold, design: .rounded))
+            .foregroundStyle(color)
+        context.draw(label, at: CGPoint(x: end.x + 6, y: end.y), anchor: .leading)
     }
 
     private func draw(in context: inout GraphicsContext, side: Float) {

@@ -34,6 +34,12 @@ final class PotteryScene {
     /// 轉盤目前轉到的角度（弧度）。拉把手的曲線時，轉盤轉到把手在畫面右側後停住（handleAlign 是把手的方向）
     private var turntableAngle: Float = 0
     private var handleAlign: SIMD3<Float>?
+    /// 壺嘴：外面（上釉）、管子裡面（同壺的內側）、深色（出水孔與管子深處）三層
+    private let spoutOuter = ModelEntity()
+    private let spoutInner = ModelEntity()
+    private let spoutDark = ModelEntity()
+    private var spoutTop: Float = 0
+    private var darkMaterial = UnlitMaterial(color: UIColor(white: 0.08, alpha: 1))
     /// 最近一次要求的相機高度（陶器高度）；蓋子抬起來時要看得到蓋子
     private var focusHeight: Float = PotteryModel.defaultHeight
     private let disc = ModelEntity()
@@ -89,7 +95,6 @@ final class PotteryScene {
     private var targetBottomInset: Float = 0
     private var hasInsets = false
 
-    private static let baseThickness: Float = 0.012
     /// 口沿圓弧（半圓）分幾段
     private static let rimSegments = 8
 
@@ -117,10 +122,11 @@ final class PotteryScene {
         turntable.addChild(pot)
         let sortGroup = ModelSortGroup(depthPass: nil)
         // 玻璃從裡畫到外：內底 → 內壁 → 蓋子底下 → 外側 → 蓋子外面
-        for (order, layer) in [potFloor, potInner, lidUnder, potOuter, handleEntity, lidOuter].enumerated() {
-            layer.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(order)))
+        let order = [potFloor, potInner, spoutDark, lidUnder, spoutInner, potOuter, spoutOuter, handleEntity, lidOuter]
+        for (index, layer) in order.enumerated() {
+            layer.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(index)))
         }
-        for layer in [potFloor, potInner, potOuter, handleEntity] { pot.addChild(layer) }
+        for layer in [potFloor, potInner, potOuter, handleEntity, spoutOuter, spoutInner, spoutDark] { pot.addChild(layer) }
         lid.addChild(lidOuter)
         lid.addChild(lidUnder)
         lid.isEnabled = false
@@ -161,7 +167,7 @@ final class PotteryScene {
         focusHeight = height
         // 蓋子抬起來時，整個蓋子也要在畫面裡
         let lidHighest = lidFit.map { $0.seat + lidTargetLift + lidTop } ?? 0
-        targetLookAt = [0, max(height, lidHighest, handleTop) * 0.4, 0]
+        targetLookAt = [0, max(height, lidHighest, handleTop, spoutTop) * 0.4, 0]
         if immediately {
             lookAt = targetLookAt
             applyCamera()
@@ -320,6 +326,24 @@ final class PotteryScene {
         setFocusHeight(focusHeight)
     }
 
+    /// 重新產生壺嘴（壺嘴改了，或壺身、質感改了）。nil 就拿掉壺嘴。玻璃看得穿，不畫出水孔
+    func setSpout(_ spout: Spout?, curve: ProfileCurve?, spec: VesselSpec, holes: Bool) {
+        guard let spout, let curve else {
+            for entity in [spoutOuter, spoutInner, spoutDark] { entity.model = nil }
+            spoutTop = 0
+            setFocusHeight(focusHeight)
+            return
+        }
+        let geometry = Self.makeSpoutGeometry(spout, curve: curve, spec: spec, holes: holes)
+        let meshes = Self.meshes(from: geometry, layers: 3, name: "spout")
+        spoutOuter.model = meshes[0].map { ModelComponent(mesh: $0, materials: []) }
+        spoutInner.model = meshes[1].map { ModelComponent(mesh: $0, materials: []) }
+        spoutDark.model = meshes[2].map { ModelComponent(mesh: $0, materials: []) }
+        spoutTop = geometry.positions.map(\.y).max() ?? 0
+        applyLayerMaterials()
+        setFocusHeight(focusHeight)
+    }
+
     /// 入窯燒製：約 6 秒。升溫（1.5 秒）→ 高溫火光閃動 → 慢慢降溫。背景跟著變暗，像在窯裡
     func fire(onEnd: @escaping () -> Void) {
         guard fireTime == nil else { return }
@@ -392,7 +416,7 @@ final class PotteryScene {
         #if !targetEnvironment(simulator)
         guard let environment = await StudioLighting.load() else { return }
         lightSource.components.set(ImageBasedLightComponent(source: .single(environment), intensityExponent: 2.3))
-        for entity in potLayers + [lidOuter, lidUnder, handleEntity, disc] {
+        for entity in potLayers + [lidOuter, lidUnder, handleEntity, spoutOuter, spoutInner, disc] {
             entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: lightSource))
         }
         #endif
@@ -553,6 +577,7 @@ final class PotteryScene {
         }
         applyLayerMaterials()
 
+        darkMaterial = UnlitMaterial(color: glaze.color.shaded(by: 0.12))
         cavityMaterial = UnlitMaterial(color: glaze.color.shaded(by: 0.45))
         cavity.model?.materials = [cavityMaterial]
         cavity.isEnabled = !wireframe && !isGlass   // 模擬器的開口陰影：玻璃看得穿，不需要
@@ -566,6 +591,9 @@ final class PotteryScene {
         lidOuter.model?.materials = [material]
         lidUnder.model?.materials = [interiorMaterial]
         handleEntity.model?.materials = [material]
+        spoutOuter.model?.materials = [material]
+        spoutInner.model?.materials = [interiorMaterial]
+        spoutDark.model?.materials = [darkMaterial]
     }
 
     // MARK: 蓋子
@@ -815,11 +843,11 @@ final class PotteryScene {
 
         func uv(_ column: Int, _ layer: Int) -> SIMD2<Float> {
             guard let tiles = spec.tiles else {
-                return [columns[column].patternU, Float(layer) / Float(layers - 1)]
+                return [columns[column].patternU + spec.patternShift, Float(layer) / Float(layers - 1)]
             }
             // 整數拼貼：u 繞一圈剛好 around 張（t 在接縫是 0 與 1，所以頭尾剛好接上），
             // v 從底到口剛好 up 張。v 往上增加：RealityKit 的 v = 0 在貼圖下緣
-            return [columns[column].t * Float(tiles.around), profileLength[layer] / totalLength * Float(tiles.up)]
+            return [(columns[column].t + spec.patternShift) * Float(tiles.around), profileLength[layer] / totalLength * Float(tiles.up)]
         }
 
         /// 三角形的順序依「想朝向的方向」自動決定（逆時針為正面）
@@ -896,7 +924,7 @@ final class PotteryScene {
                     normals.append(n)
                     tangents.append(around)
                     bitangents.append(simd_normalize(cross(n, around)))
-                    uvs.append([columns[c].patternU, 1])
+                    uvs.append([columns[c].patternU + spec.patternShift, 1])
                 }
             }
             for c0 in strips {
@@ -933,15 +961,30 @@ final class PotteryScene {
             }
         }
 
-        addDisc(scale: 1, y: 0, facing: [0, -1, 0])
+        // 外底面：平的一片；有圈足時改成一圈著地的環，中間往上挖空（在下面接上）
+        if spec.foot == nil { addDisc(scale: 1, y: 0, facing: [0, -1, 0]) }
         currentMaterial = 2
-        addDisc(scale: inner[0] * 0.999, y: baseThickness, facing: [0, 1, 0])
+        // 內底：半徑用內底那個高度的內壁半徑（碗往外開時，才不會和內壁之間露出縫）
+        let floorY = spec.floorHeight
+        addDisc(scale: spec.innerRadius(at: floorY) / max(spec.radii[0], 1e-6) * 0.999, y: floorY, facing: [0, 1, 0])
 
         var geometry = VesselGeometry(positions: positions, normals: normals, tangents: tangents, bitangents: bitangents,
                                       uvs: uvs, indices: indices, faceMaterials: faceMaterials)
+        if let foot = spec.foot { geometry.append(makeFoot(spec, foot: foot)) }
         // 嵌蓋：壺口內加一圈承口（屬於內壁）
         if spec.ledge, let ledge = makeLedge(spec) { geometry.append(ledge) }
         return geometry
+    }
+
+    /// 圈足：著地的一圈（朝下）→ 圈足內側的牆（朝軸心）→ 挖空的底面（朝下）。都屬於外側（上釉）
+    private static func makeFoot(_ spec: VesselSpec, foot: FootSpec) -> VesselGeometry {
+        let outer = spec.radii[0]
+        let inner = max(outer - foot.width, outer * 0.5)
+        let h = foot.height
+        var mesh = MeshBuilder()
+        revolve([[[inner, 0], [outer, 0]], [[inner, h], [inner, 0]], [[0, h], [inner, h]]],
+                columns: makeColumns(sides: spec.sides), twist: 0, tiles: nil, into: &mesh)
+        return mesh.geometry
     }
 
     /// 模擬器專用：蓋在開口上的深色薄片（世界座標，已含頂層的扭轉角度）
