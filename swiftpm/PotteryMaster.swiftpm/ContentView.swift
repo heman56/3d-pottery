@@ -50,7 +50,8 @@ struct ContentView: View {
         let content = ZStack {
             sceneView
             if isEditingCurve {
-                CurveOverlay(curve: model.editableProfile, selected: validSelection, scene: scene)
+                CurveOverlay(curve: model.editingCurve, selected: validSelection, scene: scene, isLid: model.isEditingLid,
+                             planar: model.isEditingHandle, sides: curveSides)
                     .ignoresSafeArea()
             }
             overlayView
@@ -70,25 +71,54 @@ struct ContentView: View {
             scene.ridgeSeed = model.ridgeSeed
             scene.setRidges(model.ridges)
             scene.rebuild(model.spec)
+            scene.setLid(model.lid, spec: model.spec)
+            scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
             scene.setFocusHeight(model.height, immediately: true)
             await scene.loadTextures()
             await scene.prepareRidgeSeed(model.nextRidgeSeed)
         }
         .gesture(dragGesture)
         .simultaneousGesture(zoomGesture)
-        return withLayoutObservers(withRidgeObservers(withMaterialObservers(withShapeObservers(view))))
+        return withLayoutObservers(withRidgeObservers(withMaterialObservers(withLidObservers(withShapeObservers(view)))))
             .ignoresSafeArea()
     }
 
     /// 形狀、模式、相機改變時，更新 3D 場景
     private func withShapeObservers<V: View>(_ view: V) -> some View {
         view
-            .onChange(of: model.spec) { scene.rebuild(model.spec) }
+            .onChange(of: model.spec) {
+                scene.rebuild(model.spec)
+                scene.setLid(model.lid, spec: model.spec)
+                updateHandle()
+            }
             // 拖曳中不移相機，放開時（curveDragEnded）再移
             .onChange(of: model.height) { if curveGrab == nil { scene.setFocusHeight(model.height) } }
             .onChange(of: model.mode) { scene.setMode(model.mode) }
             .onChange(of: model.showWireframe) { scene.setWireframe(model.showWireframe) }
             .onChange(of: model.camera) { scene.setCamera(model.camera) }
+    }
+
+    /// 蓋子改了就重做蓋子；拉蓋子的曲線、掀蓋時移動蓋子
+    private func withLidObservers<V: View>(_ view: V) -> some View {
+        view
+            .onChange(of: model.lid) {
+                scene.setLid(model.lid, spec: model.spec)
+                updateHandle()   // 提梁要高過蓋子
+            }
+            .onChange(of: model.handle) { updateHandle() }
+            .onChange(of: handleAlignKey) { scene.setHandleEditing(isEditingHandle ? model.handle?.direction : nil) }
+            .onChange(of: model.lidOpen) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
+            .onChange(of: isEditingLid) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
+            .onChange(of: model.editTarget) { selectedAnchor = nil }
+    }
+
+    private func updateHandle() {
+        scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
+    }
+
+    /// 拉把手的曲線時，轉盤要轉到把手的方向停住；換了把手種類（方向不同）也要重轉
+    private var handleAlignKey: String {
+        isEditingHandle ? (model.handle?.kind.rawValue ?? "") : ""
     }
 
     /// 花紋、照片、釉色、質感、拉坯紋改變時，更新材質
@@ -282,7 +312,8 @@ struct ContentView: View {
             Divider()
             Button("匯出 3D 模型（.glb）", systemImage: "cube") {
                 let input = GLBExport.Input(spec: model.spec, glaze: model.glaze, pattern: model.pattern,
-                                            finish: model.finish, glass: model.glass, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
+                                            finish: model.finish, glass: model.glass, lid: model.lid,
+                                            handle: model.handle, handleCurve: model.handleCurve, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
                     return
@@ -458,7 +489,9 @@ struct ContentView: View {
         case .sculpt where model.camera.pitch > 1.2:
             "從上面看不能塑形，換個角度吧！"
         case .sculpt:
-            model.tool == .curve ? "拖曳圓點改變輪廓，點一下曲線加一個點" : "用手指在轉盤上拖曳，推出你想要的形狀！"
+            model.isEditingHandle ? "拖曳圓點改變把手的形狀，兩端的點沿著壺身滑動"
+                : model.isEditingLid ? "拖曳圓點改變蓋子的形狀，點一下曲線加一個點"
+                : model.tool == .curve ? "拖曳圓點改變輪廓，點一下曲線加一個點" : "用手指在轉盤上拖曳，推出你想要的形狀！"
         case .look:
             "拖曳轉動視角，兩指開合放大縮小"
         }
@@ -470,7 +503,7 @@ struct ContentView: View {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 switch model.mode {
-                case .sculpt where model.tool == .curve:
+                case .sculpt where usesCurve:
                     curveDragChanged(value)
                 case .sculpt:
                     guard !isFiring, !scene.isTooSteepToSculpt,
@@ -497,7 +530,7 @@ struct ContentView: View {
                 }
             }
             .onEnded { value in
-                if model.mode == .sculpt && model.tool == .curve { curveDragEnded(value) }
+                if model.mode == .sculpt && usesCurve { curveDragEnded(value) }
                 lastDragPoint = nil
                 isSculpting = false
                 model.endStroke()
@@ -508,22 +541,41 @@ struct ContentView: View {
 
     /// 正在用曲線塑形（要畫曲線、接手勢）
     private var isEditingCurve: Bool {
-        model.mode == .sculpt && model.tool == .curve && !isFiring && model.camera.pitch <= 1.2
+        model.mode == .sculpt && usesCurve && !isFiring && model.camera.pitch <= 1.2
     }
+
+    /// 用曲線塑形：選了「拉曲線」，或正在改蓋子（蓋子只能拉曲線）
+    private var usesCurve: Bool { model.tool == .curve || model.isEditingLid || model.isEditingHandle }
+
+    /// 正在拉把手的曲線：轉盤停在把手的方向
+    private var isEditingHandle: Bool { isEditingCurve && model.isEditingHandle }
+
+    /// 曲線畫在哪一邊：側把只有右邊；提梁、雙耳左右對稱，兩邊都畫
+    private var curveSides: [Float] {
+        model.isEditingHandle && model.handle?.kind == .side ? [1] : [-1, 1]
+    }
+
+    /// 正在拉蓋子的曲線：蓋子抬起來
+    private var isEditingLid: Bool { isEditingCurve && model.isEditingLid }
+
+    /// 曲線座標加上多少才是陶器座標（蓋子抬起來的高度）
+    private var curveOffset: Float { model.isEditingLid ? scene.lidCurveOffset : 0 }
 
     /// 選到的錨點；退回之後錨點可能變少，超出範圍就當作沒選
     private var validSelection: Int? {
-        guard let i = selectedAnchor, model.editableProfile.anchors.indices.contains(i) else { return nil }
+        guard let i = selectedAnchor, model.editingCurve.anchors.indices.contains(i) else { return nil }
         return i
     }
 
     /// 按下去時找有沒有碰到點；有就跟著手指拖。剛按下、還沒移動時不改形狀
     private func curveDragChanged(_ value: DragGesture.Value) {
         guard isEditingCurve, !scene.isTooSteepToSculpt else { return }
-        let curve = model.editableProfile
+        let curve = model.editingCurve
+        let offset = curveOffset
         if !curvePressChecked {
             curvePressChecked = true
-            if let hit = CurveHitTest.target(at: value.startLocation, curve: curve, selected: validSelection, scene: scene) {
+            if let hit = CurveHitTest.target(at: value.startLocation, curve: curve, selected: validSelection, offset: offset,
+                                             planar: model.isEditingHandle, sides: curveSides, scene: scene) {
                 curveGrab = CurveGrab(target: hit.target, side: hit.side,
                                       offset: CGSize(width: hit.screen.x - value.startLocation.x, height: hit.screen.y - value.startLocation.y))
                 if case .anchor(let i) = hit.target { selectedAnchor = i }
@@ -539,14 +591,16 @@ struct ContentView: View {
         switch grab.target {
         case .anchor(let i):
             guard curve.anchors.indices.contains(i),
-                  let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: curve.anchors[i].point.x) else { return }
-            model.moveAnchor(i, to: p)
+                  let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: curve.anchors[i].point.x,
+                                                   planar: model.isEditingHandle) else { return }
+            model.moveAnchor(i, to: [p.x, p.y - offset])
         case .handle(let i, let outgoing):
             guard curve.anchors.indices.contains(i) else { return }
             let control = curve.controlPoints(i)
             let depth = (outgoing ? control.out : control.in)?.x ?? curve.anchors[i].point.x
-            guard let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: max(depth, 0)) else { return }
-            model.moveHandle(i, outgoing: outgoing, to: p)
+            guard let p = scene.profileCoordinates(at: finger, side: grab.side, depthRadius: max(depth, 0),
+                                                   planar: model.isEditingHandle) else { return }
+            model.moveHandle(i, outgoing: outgoing, to: [p.x, p.y - offset])
         }
     }
 
@@ -559,8 +613,9 @@ struct ContentView: View {
         }
         guard isEditingCurve, curveGrab == nil,
               hypot(value.translation.width, value.translation.height) < 8 else { return }
-        let curve = model.editableProfile
-        if let hit = CurveHitTest.segment(at: value.location, curve: curve, scene: scene),
+        let curve = model.editingCurve
+        if let hit = CurveHitTest.segment(at: value.location, curve: curve, offset: curveOffset,
+                                          planar: model.isEditingHandle, sides: curveSides, scene: scene),
            let index = model.insertAnchor(segment: hit.segment, t: hit.t) {
             selectedAnchor = index
         } else {
@@ -572,16 +627,32 @@ struct ContentView: View {
         Binding<PotteryModel.SculptTool>(get: { model.tool }, set: { model.tool = $0 })
     }
 
-    /// 塑形時浮在控制面板上方的一列：切換「拉曲線／手捏」，選到錨點時再加上圓滑、尖角、刪除
+    private var editTargetBinding: Binding<PotteryModel.EditTarget> {
+        Binding<PotteryModel.EditTarget>(get: { model.editTarget }, set: { model.editTarget = $0 })
+    }
+
+    /// 塑形時浮在控制面板上方的一列：有蓋子時先選「壺身／蓋子」；壺身可以切換「拉曲線／手捏」，
+    /// 選到錨點時再加上圓滑、尖角、刪除
     private var sculptToolRow: some View {
         HStack(spacing: 8) {
-            Picker("塑形工具", selection: toolBinding) {
-                Label("拉曲線", systemImage: "point.topleft.down.to.point.bottomright.curvepath").tag(PotteryModel.SculptTool.curve)
-                Label("手捏", systemImage: "hand.draw").tag(PotteryModel.SculptTool.hand)
+            if model.lid != nil || model.handle != nil {
+                Picker("要改哪裡", selection: editTargetBinding) {
+                    Text("壺身").tag(PotteryModel.EditTarget.body)
+                    if model.lid != nil { Text("蓋子").tag(PotteryModel.EditTarget.lid) }
+                    if model.handle != nil { Text("把手").tag(PotteryModel.EditTarget.handle) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: model.lid != nil && model.handle != nil ? 160 : 110)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 150)
-            if model.tool == .curve, let i = validSelection {
+            if !model.isEditingLid && !model.isEditingHandle {
+                Picker("塑形工具", selection: toolBinding) {
+                    Label("拉曲線", systemImage: "point.topleft.down.to.point.bottomright.curvepath").tag(PotteryModel.SculptTool.curve)
+                    Label("手捏", systemImage: "hand.draw").tag(PotteryModel.SculptTool.hand)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+            }
+            if usesCurve, let i = validSelection {
                 anchorButtons(i)
             }
         }
@@ -590,7 +661,7 @@ struct ContentView: View {
     }
 
     private func anchorButtons(_ i: Int) -> some View {
-        let curve = model.editableProfile
+        let curve = model.editingCurve
         let anchor = curve.anchors[i]
         let isEnd = i == 0 || i == curve.count - 1
         return HStack(spacing: 6) {
@@ -678,6 +749,8 @@ struct ContentView: View {
             presetRow
             baseShapePicker
             twistRow
+            lidRows
+            handleRows
             patternPicker
             if model.pattern == .photo {
                 photoControls
@@ -810,6 +883,122 @@ struct ContentView: View {
                 .toggleStyle(.button)
                 .tint(potteryAccent)
                 .fixedSize()
+        }
+    }
+
+    // MARK: 蓋子
+
+    private var lidStyleBinding: Binding<Lid.Style> {
+        Binding<Lid.Style>(get: { model.lid?.style ?? .overlay }, set: { model.setLidStyle($0) })
+    }
+
+    private var knobBinding: Binding<Lid.Knob> {
+        Binding<Lid.Knob>(get: { model.lid?.knob ?? .ball }, set: { model.setKnob($0) })
+    }
+
+    /// 蓋子：加不加蓋子、壓蓋或嵌蓋、掀蓋；有蓋子時再選紐，紐的大小與高度
+    private var lidRows: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                // 實心的膠囊按鈕：沒加蓋子時是咖啡色，加了變橘色，在米色背景上都看得清楚
+                CapsuleButton(title: "蓋子", symbol: model.lid == nil ? "plus.circle" : "checkmark.circle.fill",
+                              isOn: model.lid != nil) {
+                    model.setLidEnabled(model.lid == nil)
+                }
+                .fixedSize()
+                if model.lid != nil {
+                    Picker("合法", selection: lidStyleBinding) {
+                        ForEach(Lid.Style.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    CapsuleButton(title: "掀蓋", symbol: "arrow.up.circle", isOn: model.lidOpen) {
+                        model.lidOpen.toggle()
+                    }
+                    .fixedSize()
+                }
+            }
+            if model.lid != nil {
+                knobRows
+            }
+        }
+    }
+
+    private var knobRows: some View {
+        let knob = model.lid?.knob ?? .none
+        return VStack(spacing: 6) {
+            Picker("紐", selection: knobBinding) {
+                ForEach(Lid.Knob.allCases) { knob in
+                    Text(knob.title).tag(knob)
+                }
+            }
+            .pickerStyle(.segmented)
+            if knob != .none {
+                HStack(spacing: 12) {
+                    knobSlider("大小", value: model.lid?.knobSize ?? 0.5) { model.setKnobSize($0) }
+                    knobSlider("高度", value: model.lid?.knobHeight ?? 0.5) { model.setKnobHeight($0) }
+                }
+            }
+        }
+    }
+
+    private func knobSlider(_ title: String, value: Float, set: @escaping (Float) -> Void) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .foregroundStyle(Self.brown)
+                .fixedSize()
+            Slider(value: Binding(get: { value }, set: { set($0) }), in: 0...1) { (editing: Bool) in
+                if editing { model.beginStroke() } else { model.endStroke() }
+            }
+            .tint(Self.brown)
+        }
+    }
+
+    // MARK: 把手
+
+    private var handleKindBinding: Binding<Handle.Kind> {
+        Binding<Handle.Kind>(get: { model.handle?.kind ?? .side }, set: { model.setHandleKind($0) })
+    }
+
+    private var handleSectionBinding: Binding<Handle.Section> {
+        Binding<Handle.Section>(get: { model.handle?.section ?? .round }, set: { model.setHandleSection($0) })
+    }
+
+    /// 把手：加不加、哪一種（側把／提梁／雙耳）；有把手時再選截面（圓／扁）、粗細與寬度
+    private var handleRows: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                CapsuleButton(title: "把手", symbol: model.handle == nil ? "plus.circle" : "checkmark.circle.fill",
+                              isOn: model.handle != nil) {
+                    model.setHandleKind(model.handle == nil ? .side : nil)
+                }
+                .fixedSize()
+                if model.handle != nil {
+                    Picker("把手", selection: handleKindBinding) {
+                        ForEach(Handle.Kind.allCases) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            if let handle = model.handle {
+                HStack(spacing: 10) {
+                    Picker("截面", selection: handleSectionBinding) {
+                        ForEach(Handle.Section.allCases) { section in
+                            Text(section.title).tag(section)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 90)
+                    knobSlider("粗細", value: handle.thickness) { model.setHandleThickness($0) }
+                    if handle.section == .flat {
+                        knobSlider("寬度", value: handle.width) { model.setHandleWidth($0) }
+                    }
+                }
+            }
         }
     }
 

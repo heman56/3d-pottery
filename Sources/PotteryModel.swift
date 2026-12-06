@@ -26,6 +26,17 @@ final class PotteryModel {
     var tool: SculptTool = .curve
 
     enum SculptTool { case curve, hand }
+    /// 蓋子（nil 就是沒有蓋子）
+    private(set) var lid: Lid?
+    /// 拉曲線時改的是壺身還是蓋子
+    var editTarget: EditTarget = .body
+    /// 檢視時把蓋子掀開（只是看，不存檔、不進復原紀錄）
+    var lidOpen = false
+
+    /// 把手（nil 就是沒有把手）
+    private(set) var handle: Handle?
+
+    enum EditTarget { case body, lid, handle }
     private(set) var glaze: Glaze = .clay
     private(set) var baseShape: BaseShape = .circle
     private(set) var twist: Float = 0
@@ -57,7 +68,41 @@ final class PotteryModel {
         let tiled = (pattern == .photo && photo != nil) || pattern.isTexture
         let tiles = tiled ? TileSpec(around: tilesAround, up: tilesUp) : nil
         return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles,
-                          wallThickness: finish == .glass ? 0.003 : 0.006)
+                          wallThickness: finish == .glass ? 0.003 : 0.006, ledge: lid?.style == .inset)
+    }
+
+    /// 蓋子和壺口怎麼合（沒有蓋子就是 nil）
+    var lidFit: LidFit? { lid.map { LidFit(spec: spec, style: $0.style) } }
+
+    /// 蓋子頂面的曲線，已換算到目前的壺口大小
+    var lidCurve: ProfileCurve? {
+        guard let lid, let fit = lidFit else { return nil }
+        return lid.curve(edge: fit.edge)
+    }
+
+    /// 現在正在拉的是蓋子的曲線
+    var isEditingLid: Bool { editTarget == .lid && lid != nil }
+
+    /// 現在正在拉的是把手的曲線
+    var isEditingHandle: Bool { editTarget == .handle && handle != nil }
+
+    /// 提梁的頂端至少要這麼高：高過蓋子和紐（沒有蓋子就是口沿）再留一點空間
+    var minBailApex: Float {
+        let spec = self.spec
+        if let lid, let fit = lidFit { return fit.seat + lid.top(fit: fit) + 0.025 }
+        return spec.height + 0.025
+    }
+
+    /// 把手實際的曲線：接點貼在壺身表面
+    var handleCurve: ProfileCurve? {
+        handle?.resolved(spec: spec, minApex: minBailApex)
+    }
+
+    /// 畫面上要顯示、可以拉的曲線：壺身、蓋子或把手
+    var editingCurve: ProfileCurve {
+        if isEditingLid, let curve = lidCurve { return curve }
+        if isEditingHandle, let curve = handleCurve { return curve }
+        return editableProfile
     }
     var mode: Mode = .sculpt
     var showWireframe = false
@@ -89,12 +134,14 @@ final class PotteryModel {
         var photo: ObjectIdentifier?
         var profile: ProfileCurve?
         var height: Float
+        var lid: Lid?
+        var handle: Handle?
     }
 
     var mark: Mark {
         Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass,
              ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
-             profile: profile, height: height)
+             profile: profile, height: height, lid: lid, handle: handle)
     }
 
     /// 有改動還沒存。退回到存檔時的樣子就又算沒改動
@@ -124,6 +171,10 @@ final class PotteryModel {
         photo = nil
         tilesAround = 4
         tilesUp = 2
+        lid = nil
+        handle = nil
+        editTarget = .body
+        lidOpen = false
         markSaved(name: nil, url: nil)
     }
 
@@ -144,6 +195,8 @@ final class PotteryModel {
         var tilesUp: Int
         var profile: ProfileCurve?
         var height: Float
+        var lid: Lid?
+        var handle: Handle?
     }
 
     private static let historyLimit = 60
@@ -157,7 +210,7 @@ final class PotteryModel {
 
     private var snapshot: Snapshot {
         Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass, ridges: ridges,
-                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height)
+                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle)
     }
 
     private func restore(_ s: Snapshot) {
@@ -173,6 +226,13 @@ final class PotteryModel {
         tilesUp = s.tilesUp
         profile = s.profile
         height = s.height
+        lid = s.lid
+        handle = s.handle
+        if lid == nil {
+            lidOpen = false
+            if editTarget == .lid { editTarget = .body }
+        }
+        if handle == nil && editTarget == .handle { editTarget = .body }
     }
 
     private func record(_ before: Snapshot) {
@@ -259,7 +319,7 @@ final class PotteryModel {
         PotteryDocument(radii: radii, baseShape: baseShape, twist: twist, glaze: glaze, pattern: pattern,
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
                         photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height,
-                        glassOpacity: glass.opacity, frosted: glass.frosted)
+                        glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
@@ -290,6 +350,11 @@ final class PotteryModel {
         photo = document.photo.flatMap { UIImage(data: $0) }
         // 沒有照片就不能停在「照片」花紋
         pattern = (document.pattern == .photo && photo == nil) ? .stripes : document.pattern
+        // 舊檔沒有蓋子
+        lid = document.lid?.validated()
+        handle = document.handle?.validated()
+        editTarget = .body
+        lidOpen = false
         fileName = name
         fileURL = url
         savedMark = saved ? mark : nil
@@ -475,48 +540,164 @@ final class PotteryModel {
         return curve
     }
 
-    /// 拖曳錨點（拖一次算一步，和手捏一樣用 beginStroke / endStroke 包起來）
+    /// 拉好的曲線放回去：蓋子的曲線存進蓋子，壺身的曲線重新算半徑
+    private func applyEdited(_ curve: ProfileCurve) {
+        if isEditingLid {
+            lid?.anchors = curve.anchors
+        } else if isEditingHandle {
+            handle?.anchors = curve.anchors
+        } else {
+            setProfile(curve)
+        }
+    }
+
+    /// 拖曳錨點（拖一次算一步，和手捏一樣用 beginStroke / endStroke 包起來）。
+    /// 蓋子：最底的錨點是蓋緣，位置由壺口決定，不能拖；其他錨點不能超出蓋緣
     func moveAnchor(_ i: Int, to point: SIMD2<Float>) {
-        var curve = editableProfile
+        var curve = editingCurve
         guard curve.anchors.indices.contains(i) else { return }
-        commitStrokeStart()
-        curve.moveAnchor(i, to: point, minRadius: Self.minRadius, maxRadius: Self.maxRadius, topHeights: Self.minHeight...Self.maxHeight)
-        setProfile(curve)
+        if isEditingHandle, let handle {
+            commitStrokeStart()
+            moveHandleAnchor(i, of: handle, in: &curve, to: point)
+        } else if isEditingLid {
+            guard i > 0, let fit = lidFit else { return }
+            commitStrokeStart()
+            curve.moveAnchor(i, to: point, minRadius: 0, maxRadius: fit.edge, topHeights: Lid.topHeights)
+        } else {
+            commitStrokeStart()
+            curve.moveAnchor(i, to: point, minRadius: Self.minRadius, maxRadius: Self.maxRadius, topHeights: Self.minHeight...Self.maxHeight)
+        }
+        applyEdited(curve)
     }
 
     func moveHandle(_ i: Int, outgoing: Bool, to point: SIMD2<Float>) {
-        var curve = editableProfile
+        var curve = editingCurve
         guard curve.anchors.indices.contains(i) else { return }
         commitStrokeStart()
         curve.moveHandle(i, outgoing: outgoing, to: point)
-        setProfile(curve)
+        applyEdited(curve)
     }
 
     /// 在曲線上加錨點，回傳新錨點的索引
     func insertAnchor(segment k: Int, t: Float) -> Int? {
-        var curve = editableProfile
+        var curve = editingCurve
         guard let index = curve.insert(segment: k, t: t) else { return nil }
         record(snapshot)
-        setProfile(curve)
+        applyEdited(curve)
         return index
     }
 
     func removeAnchor(_ i: Int) {
-        var curve = editableProfile
+        var curve = editingCurve
         guard i > 0, i < curve.count - 1, curve.count > ProfileCurve.minAnchors else { return }
         record(snapshot)
         curve.remove(i)
-        setProfile(curve)
+        applyEdited(curve)
     }
 
     func setAnchorCorner(_ i: Int, _ corner: Bool) {
-        var curve = editableProfile
+        var curve = editingCurve
         guard curve.anchors.indices.contains(i) else { return }
         let anchor = curve.anchors[i]
         if corner ? anchor.corner : (anchor.isAuto && !anchor.corner) { return }
         record(snapshot)
         if corner { curve.makeCorner(i) } else { curve.makeAuto(i) }
-        setProfile(curve)
+        applyEdited(curve)
+    }
+
+    // MARK: 蓋子
+
+    /// 加上或拿掉蓋子。新蓋子是壓蓋、微微隆起、頂上一顆珠紐
+    func setLidEnabled(_ on: Bool) {
+        guard on != (lid != nil) else { return }
+        record(snapshot)
+        if on {
+            lid = Lid(edge: LidFit(spec: spec, style: .overlay).edge)
+        } else {
+            lid = nil
+            lidOpen = false
+            if editTarget == .lid { editTarget = .body }
+        }
+    }
+
+    func setLidStyle(_ style: Lid.Style) {
+        guard let current = lid, current.style != style else { return }
+        record(snapshot)
+        lid?.style = style
+    }
+
+    func setKnob(_ knob: Lid.Knob) {
+        guard let current = lid, current.knob != knob else { return }
+        record(snapshot)
+        lid?.knob = knob
+    }
+
+    /// 紐的大小、高度滑桿：拖一次算一步
+    func setKnobSize(_ value: Float) {
+        guard lid != nil else { return }
+        commitStrokeStart()
+        lid?.knobSize = min(max(value, 0), 1)
+    }
+
+    func setKnobHeight(_ value: Float) {
+        guard lid != nil else { return }
+        commitStrokeStart()
+        lid?.knobHeight = min(max(value, 0), 1)
+    }
+
+    // MARK: 把手
+
+    /// 把手的錨點：接點只能沿著壺身上下滑；提梁的頂端在轉軸上、一定高過蓋子；其他錨點自由拉
+    private func moveHandleAnchor(_ i: Int, of handle: Handle, in curve: inout ProfileCurve, to point: SIMD2<Float>) {
+        let n = curve.count
+        if handle.isAttached(i) {
+            var y = point.y
+            if i == 0 { y = min(y, curve.anchors[1].point.y - Handle.gap) } else { y = max(y, curve.anchors[n - 2].point.y + Handle.gap) }
+            let heights = Handle.attachHeights(spec)
+            y = min(max(y, heights.lowerBound), heights.upperBound)
+            curve.anchors[i].point = [spec.surfaceDistance(at: y, direction: handle.direction), y]
+        } else if handle.kind == .bail && i == n - 1 {
+            let y = min(max(point.y, minBailApex, curve.anchors[n - 2].point.y + Handle.gap), 0.9)
+            curve.anchors[i].point = [0, y]
+        } else {
+            curve.moveAnchor(i, to: point, minRadius: 0, maxRadius: 0.6, topHeights: 0...1)
+        }
+    }
+
+    /// 加上把手、換種類或拿掉（nil）。換種類時換成那一種的預設形狀
+    func setHandleKind(_ kind: Handle.Kind?) {
+        guard kind != handle?.kind else { return }
+        record(snapshot)
+        if let kind {
+            var newHandle = Handle(kind: kind, spec: spec, minApex: minBailApex)
+            if let old = handle {
+                newHandle.section = old.section
+                newHandle.width = old.width
+            }
+            handle = newHandle
+        } else {
+            handle = nil
+            if editTarget == .handle { editTarget = .body }
+        }
+    }
+
+    func setHandleSection(_ section: Handle.Section) {
+        guard let current = handle, current.section != section else { return }
+        record(snapshot)
+        handle?.section = section
+    }
+
+    /// 粗細、寬度滑桿：拖一次算一步
+    func setHandleThickness(_ value: Float) {
+        guard handle != nil else { return }
+        commitStrokeStart()
+        handle?.thickness = min(max(value, 0), 1)
+    }
+
+    func setHandleWidth(_ value: Float) {
+        guard handle != nil else { return }
+        commitStrokeStart()
+        handle?.width = min(max(value, 0), 1)
     }
 
     enum Preset: CaseIterable, Identifiable {
@@ -683,6 +864,8 @@ struct VesselSpec: Equatable {
     var tiles: TileSpec?
     /// 杯壁厚度（公尺，垂直於陶壁量）：陶器 6 mm，玻璃 3 mm
     var wallThickness: Float = 0.006
+    /// 嵌蓋要在壺口內做一圈承口
+    var ledge = false
 }
 
 /// 照片拼貼：繞一圈、從底到口各幾張（整數）。張數改變時，網格的 UV 要重算

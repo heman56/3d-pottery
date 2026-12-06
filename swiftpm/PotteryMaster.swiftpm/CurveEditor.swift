@@ -24,18 +24,21 @@ enum CurveHitTest {
     static let curveRadius: CGFloat = 22
 
     /// 找最近的錨點或控制點。選到的錨點的控制點優先（它們常常和錨點靠得很近）
-    static func target(at location: CGPoint, curve: ProfileCurve, selected: Int?, scene: PotteryScene) -> (target: CurveTarget, side: Float, screen: CGPoint)? {
+    /// offset：曲線座標的 y 要加多少才是陶器座標（拉蓋子時是蓋子抬起來的高度）
+    /// planar：曲線在通過轉軸的平面上（把手）；sides：畫在右邊（1）、左邊鏡像（-1）或兩邊
+    static func target(at location: CGPoint, curve: ProfileCurve, selected: Int?, offset: Float = 0, planar: Bool = false,
+                       sides: [Float] = [1, -1], scene: PotteryScene) -> (target: CurveTarget, side: Float, screen: CGPoint)? {
         var best: (target: CurveTarget, side: Float, screen: CGPoint)?
         var bestDistance = grabRadius
         func consider(_ target: CurveTarget, _ p: SIMD2<Float>?, side: Float, bonus: CGFloat = 0) {
-            guard let p, let screen = scene.screenPoint(p, side: side) else { return }
+            guard let p, let screen = scene.screenPoint([p.x, p.y + offset], side: side, planar: planar) else { return }
             let distance = hypot(screen.x - location.x, screen.y - location.y) - bonus
             if distance < bestDistance {
                 bestDistance = distance
                 best = (target, side, screen)
             }
         }
-        for side: Float in [1, -1] {
+        for side in sides {
             if let i = selected, curve.anchors.indices.contains(i) {
                 let control = curve.controlPoints(i)
                 consider(.handle(i, outgoing: false), control.in, side: side, bonus: 6)
@@ -49,15 +52,17 @@ enum CurveHitTest {
     }
 
     /// 點到曲線的哪裡：回傳第幾段、段內的 t
-    static func segment(at location: CGPoint, curve: ProfileCurve, scene: PotteryScene) -> (segment: Int, t: Float)? {
+    static func segment(at location: CGPoint, curve: ProfileCurve, offset: Float = 0, planar: Bool = false,
+                        sides: [Float] = [1, -1], scene: PotteryScene) -> (segment: Int, t: Float)? {
         var best: (segment: Int, t: Float)?
         var bestDistance = curveRadius
         let steps = 40
-        for side: Float in [1, -1] {
+        for side in sides {
             for (k, segment) in curve.segments.enumerated() {
                 for step in 0...steps {
                     let t = Float(step) / Float(steps)
-                    guard let screen = scene.screenPoint(segment.point(at: t), side: side) else { continue }
+                    let p = segment.point(at: t)
+                    guard let screen = scene.screenPoint([p.x, p.y + offset], side: side, planar: planar) else { continue }
                     let distance = hypot(screen.x - location.x, screen.y - location.y)
                     if distance < bestDistance {
                         bestDistance = distance
@@ -76,6 +81,11 @@ struct CurveOverlay: View {
     let curve: ProfileCurve
     let selected: Int?
     let scene: PotteryScene
+    /// 畫的是蓋子的曲線：每一幀加上蓋子目前抬起來的高度（蓋子正在往上移）
+    var isLid = false
+    /// 把手：曲線在通過轉軸的平面上；側把只畫右邊
+    var planar = false
+    var sides: [Float] = [-1, 1]
 
     private static let ink = Color(red: 0.45, green: 0.25, blue: 0.12)
     private static let highlight = Color.orange
@@ -84,7 +94,7 @@ struct CurveOverlay: View {
         TimelineView(.animation) { timeline in
             Canvas { context, _ in
                 _ = timeline.date   // 每一幀都重新投影（相機可能正在轉）
-                for side: Float in [-1, 1] {
+                for side in sides {
                     draw(in: &context, side: side)
                 }
             }
@@ -93,6 +103,8 @@ struct CurveOverlay: View {
     }
 
     private func draw(in context: inout GraphicsContext, side: Float) {
+        let offset = isLid ? scene.lidCurveOffset : 0
+        func screen(_ p: SIMD2<Float>) -> CGPoint? { scene.screenPoint([p.x, p.y + offset], side: side, planar: planar) }
         // 左邊是鏡像，淡一點，讓人知道主要是拉右邊
         context.opacity = side > 0 ? 1 : 0.55
 
@@ -100,7 +112,7 @@ struct CurveOverlay: View {
         var path = Path()
         for segment in curve.segments {
             for step in 0...24 {
-                guard let p = scene.screenPoint(segment.point(at: Float(step) / 24), side: side) else { continue }
+                guard let p = screen(segment.point(at: Float(step) / 24)) else { continue }
                 if path.isEmpty { path.move(to: p) } else { path.addLine(to: p) }
             }
         }
@@ -109,10 +121,10 @@ struct CurveOverlay: View {
 
         // (2) 選到的錨點：畫兩根控制桿和控制點（小方塊）
         if let i = selected, curve.anchors.indices.contains(i),
-           let anchor = scene.screenPoint(curve.anchors[i].point, side: side) {
+           let anchor = screen(curve.anchors[i].point) {
             let control = curve.controlPoints(i)
             for handle in [control.in, control.out].compactMap({ $0 }) {
-                guard let p = scene.screenPoint(handle, side: side) else { continue }
+                guard let p = screen(handle) else { continue }
                 var line = Path()
                 line.move(to: anchor)
                 line.addLine(to: p)
@@ -125,7 +137,7 @@ struct CurveOverlay: View {
 
         // (3) 錨點：圓圈；尖角畫成菱形；選到的塗橘色、大一點
         for (i, anchor) in curve.anchors.enumerated() {
-            guard let p = scene.screenPoint(anchor.point, side: side) else { continue }
+            guard let p = screen(anchor.point) else { continue }
             let isSelected = i == selected
             let r: CGFloat = isSelected ? 12 : 9
             let shape: Path

@@ -34,6 +34,10 @@ struct PotteryDocument: Codable {
     /// 玻璃質感的不透明度、霧面（舊檔沒有）
     var glassOpacity: Float?
     var frosted: Bool?
+    /// 蓋子（舊檔、沒有蓋子的作品沒有）
+    var lid: Lid?
+    /// 把手（舊檔、沒有把手的作品沒有）
+    var handle: Handle?
 
     enum LoadError: LocalizedError {
         case unreadable, newerVersion, badShape

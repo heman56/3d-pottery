@@ -15,6 +15,27 @@ final class PotteryScene {
     private let potInner = ModelEntity()
     private let potOuter = ModelEntity()
     private var potLayers: [ModelEntity] { [potOuter, potInner, potFloor] }   // 順序同 faceMaterials：0 外側、1 內壁、2 內底
+    /// 蓋子：外面（上釉）與底下（不上釉）兩層，放在陶器底下，跟著轉盤一起轉
+    private let lid = Entity()
+    private let lidOuter = ModelEntity()
+    private let lidUnder = ModelEntity()
+    private var lidFit: LidFit?
+    /// 蓋子最高點離坐落處多高（含紐）
+    private var lidTop: Float = 0
+    /// 蓋子往上抬多高、往後傾斜幾度（弧度）：拉蓋子的曲線時抬起來，掀蓋時抬更高再斜放。慢慢移過去
+    private var lidLift: Float = 0
+    private var lidTargetLift: Float = 0
+    private var lidTilt: Float = 0
+    private var lidTargetTilt: Float = 0
+    /// 把手（側把、提梁、雙耳），上釉的那一層材質
+    private let handleEntity = ModelEntity()
+    /// 把手最高點的高度（提梁會比壺高很多，相機要看得到）
+    private var handleTop: Float = 0
+    /// 轉盤目前轉到的角度（弧度）。拉把手的曲線時，轉盤轉到把手在畫面右側後停住（handleAlign 是把手的方向）
+    private var turntableAngle: Float = 0
+    private var handleAlign: SIMD3<Float>?
+    /// 最近一次要求的相機高度（陶器高度）；蓋子抬起來時要看得到蓋子
+    private var focusHeight: Float = PotteryModel.defaultHeight
     private let disc = ModelEntity()
     private let camera = PerspectiveCamera()
     /// 永遠面向相機的背景（iOS 的 RealityView 不能直接設背景色）
@@ -72,20 +93,6 @@ final class PotteryScene {
     /// 口沿圓弧（半圓）分幾段
     private static let rimSegments = 8
 
-    /// 每一層內壁對外壁的縮放比例：內壁 = 外壁往內推一個杯壁厚度。
-    /// 厚度垂直於陶壁量，所以斜的地方水平方向要推多一點（÷ cos 傾斜角）；內壁最小留外壁的 3 成
-    static func innerScales(_ spec: VesselSpec) -> [Float] {
-        let layers = spec.radii.count
-        let dy = spec.height / Float(layers - 1)
-        return (0..<layers).map { i in
-            let r = spec.radii[i]
-            let dr = spec.radii[min(i + 1, layers - 1)] - spec.radii[max(i - 1, 0)]
-            let span = dy * Float(min(i + 1, layers - 1) - max(i - 1, 0))
-            let slope = dr / max(span, 1e-6)
-            let offset = spec.wallThickness * min((1 + slope * slope).squareRoot(), 3)
-            return max(r - offset, r * 0.3) / max(r, 1e-6)
-        }
-    }
     /// 相機看的點：陶器高度的 4 成（預設 0.3 公尺高的陶器是 0.12）。高度改變時慢慢移過去
     private var lookAt: SIMD3<Float> = [0, 0.12, 0]
     private var targetLookAt: SIMD3<Float> = [0, 0.12, 0]
@@ -109,10 +116,15 @@ final class PotteryScene {
 
         turntable.addChild(pot)
         let sortGroup = ModelSortGroup(depthPass: nil)
-        for (order, layer) in [potFloor, potInner, potOuter].enumerated() {
+        // 玻璃從裡畫到外：內底 → 內壁 → 蓋子底下 → 外側 → 蓋子外面
+        for (order, layer) in [potFloor, potInner, lidUnder, potOuter, handleEntity, lidOuter].enumerated() {
             layer.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(order)))
-            pot.addChild(layer)
         }
+        for layer in [potFloor, potInner, potOuter, handleEntity] { pot.addChild(layer) }
+        lid.addChild(lidOuter)
+        lid.addChild(lidUnder)
+        lid.isEnabled = false
+        pot.addChild(lid)
         root.addChild(turntable)
         root.addChild(lightSource)
 
@@ -146,7 +158,10 @@ final class PotteryScene {
     /// 陶器高度改變後，讓相機看向新的中段。拖曳最頂的錨點時先不要移（畫面一動，手指底下的點就跑掉了），
     /// 放開手指再移；immediately 為 true 時直接就位（App 剛開啟時）
     func setFocusHeight(_ height: Float, immediately: Bool = false) {
-        targetLookAt = [0, height * 0.4, 0]
+        focusHeight = height
+        // 蓋子抬起來時，整個蓋子也要在畫面裡
+        let lidHighest = lidFit.map { $0.seat + lidTargetLift + lidTop } ?? 0
+        targetLookAt = [0, max(height, lidHighest, handleTop) * 0.4, 0]
         if immediately {
             lookAt = targetLookAt
             applyCamera()
@@ -202,15 +217,16 @@ final class PotteryScene {
 
     /// 輪廓上的一點（半徑、高度）→ 螢幕座標。side = 1 畫在陶器右邊，-1 畫在左邊（鏡像）。
     /// 和 profilePoint 一樣把點往相機移到外緣切點的位置，曲線才會貼著畫面上陶器的邊
-    func screenPoint(_ p: SIMD2<Float>, side: Float) -> CGPoint? {
-        let toward = SIMD3<Float>(sin(currentPose.yaw), 0, cos(currentPose.yaw)) * tangentDepth(radius: abs(p.x))
+    /// planar：點就在通過轉軸、面向相機的平面上（把手），不用往外緣切點移
+    func screenPoint(_ p: SIMD2<Float>, side: Float, planar: Bool = false) -> CGPoint? {
+        let toward = SIMD3<Float>(sin(currentPose.yaw), 0, cos(currentPose.yaw)) * (planar ? 0 : tangentDepth(radius: abs(p.x)))
         let world = screenRight * (p.x * side) + SIMD3<Float>(0, p.y, 0) + toward
         return content?.project(point: world, to: .local)
     }
 
     /// 螢幕座標 → 輪廓上的（半徑、高度）。depthRadius：用哪個半徑估外緣切點的深度
-    func profileCoordinates(at point: CGPoint, side: Float, depthRadius: Float) -> SIMD2<Float>? {
-        guard let p = profilePoint(at: point, towardCamera: tangentDepth(radius: depthRadius)) else { return nil }
+    func profileCoordinates(at point: CGPoint, side: Float, depthRadius: Float, planar: Bool = false) -> SIMD2<Float>? {
+        guard let p = profilePoint(at: point, towardCamera: planar ? 0 : tangentDepth(radius: depthRadius)) else { return nil }
         return [simd_dot(p, screenRight) * side, p.y]
     }
 
@@ -245,7 +261,16 @@ final class PotteryScene {
 
     private func tick(_ dt: Float) {
         spinSpeed += (spinTarget - spinSpeed) * min(1, dt * 6)
-        turntable.orientation = simd_quatf(angle: dt * spinSpeed, axis: [0, 1, 0]) * turntable.orientation
+        if let d = handleAlign {
+            // 把把手的方向轉到畫面右方：水平方向的角度 β（v = (cos β, 0, -sin β)）繞 Y 軸轉 α 會變成 β + α
+            let target = currentPose.yaw - atan2(-d.z, d.x)
+            var difference = (target - turntableAngle).truncatingRemainder(dividingBy: 2 * .pi)
+            if difference > .pi { difference -= 2 * .pi } else if difference < -.pi { difference += 2 * .pi }
+            turntableAngle += difference * min(1, dt * 6)
+        } else {
+            turntableAngle = (turntableAngle + dt * spinSpeed).truncatingRemainder(dividingBy: 2 * .pi)
+        }
+        turntable.orientation = simd_quatf(angle: turntableAngle, axis: [0, 1, 0])
         tickFire(dt)
 
         let k = min(1, dt * 10)
@@ -253,6 +278,11 @@ final class PotteryScene {
         currentPose.pitch += (targetPose.pitch - currentPose.pitch) * k
         currentPose.distance += (targetPose.distance - currentPose.distance) * k
         lookAt += (targetLookAt - lookAt) * k
+        if abs(lidTargetLift - lidLift) > 1e-5 || abs(lidTargetTilt - lidTilt) > 1e-5 {
+            lidLift += (lidTargetLift - lidLift) * min(1, dt * 8)
+            lidTilt += (lidTargetTilt - lidTilt) * min(1, dt * 8)
+            updateLidTransform()
+        }
         // 選單收合／展開時，陶器順著面板的高度變化慢慢滑到新的中央
         topInset += (targetTopInset - topInset) * k
         bottomInset += (targetBottomInset - bottomInset) * k
@@ -266,7 +296,28 @@ final class PotteryScene {
     }
 
     private func updateSpinTarget() {
-        spinTarget = (mode == .sculpt || fireTime != nil) ? 1.2 : 0
+        spinTarget = (handleAlign == nil && (mode == .sculpt || fireTime != nil)) ? 1.2 : 0
+    }
+
+    /// 拉把手的曲線時：轉盤轉到把手在畫面右側後停住（direction 是把手的方向）；nil 恢復轉動
+    func setHandleEditing(_ direction: SIMD3<Float>?) {
+        handleAlign = direction
+        if direction != nil { spinSpeed = 0 }
+        updateSpinTarget()
+    }
+
+    /// 重新產生把手（把手改了，或壺身、蓋子改了）。nil 就拿掉把手
+    func setHandle(_ handle: Handle?, curve: ProfileCurve?, spec: VesselSpec) {
+        guard let handle, let curve else {
+            handleEntity.model = nil
+            handleTop = 0
+            setFocusHeight(focusHeight)
+            return
+        }
+        let geometry = Self.makeHandleGeometry(handle, curve: curve, spec: spec)
+        handleEntity.model = Self.meshes(from: geometry, layers: 1, name: "handle")[0].map { ModelComponent(mesh: $0, materials: [material]) }
+        handleTop = geometry.positions.map(\.y).max() ?? 0
+        setFocusHeight(focusHeight)
     }
 
     /// 入窯燒製：約 6 秒。升溫（1.5 秒）→ 高溫火光閃動 → 慢慢降溫。背景跟著變暗，像在窯裡
@@ -341,7 +392,7 @@ final class PotteryScene {
         #if !targetEnvironment(simulator)
         guard let environment = await StudioLighting.load() else { return }
         lightSource.components.set(ImageBasedLightComponent(source: .single(environment), intensityExponent: 2.3))
-        for entity in potLayers + [disc] {
+        for entity in potLayers + [lidOuter, lidUnder, handleEntity, disc] {
             entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: lightSource))
         }
         #endif
@@ -511,6 +562,59 @@ final class PotteryScene {
         potOuter.model?.materials = [material]
         potInner.model?.materials = [interiorMaterial]
         potFloor.model?.materials = [floorMaterial]
+        // 蓋子和壺身是成套的：外面同釉色、花紋、質感，底下和壺的內側一樣
+        lidOuter.model?.materials = [material]
+        lidUnder.model?.materials = [interiorMaterial]
+        handleEntity.model?.materials = [material]
+    }
+
+    // MARK: 蓋子
+
+    /// 重新產生蓋子（蓋子改了，或壺身改了）。nil 就拿掉蓋子
+    func setLid(_ newLid: Lid?, spec: VesselSpec) {
+        guard let newLid else {
+            lid.isEnabled = false
+            lidFit = nil
+            setFocusHeight(focusHeight)
+            return
+        }
+        let made = Self.makeLidGeometry(newLid, spec: spec)
+        let meshes = Self.meshes(from: made.geometry, layers: 2, name: "lid")
+        lidOuter.model = meshes[0].map { ModelComponent(mesh: $0, materials: []) }
+        lidUnder.model = meshes[1].map { ModelComponent(mesh: $0, materials: []) }
+        lidFit = made.fit
+        lidTop = made.top
+        lid.isEnabled = true
+        applyLayerMaterials()
+        updateLidTransform()
+        setFocusHeight(focusHeight)
+    }
+
+    /// 蓋子的位置：拉蓋子的曲線時直直抬起來（曲線才畫得準），掀蓋時抬更高再往後斜放
+    func setLidPose(open: Bool, editing: Bool) {
+        let depth = lidFit?.flangeDepth ?? 0
+        if editing {
+            lidTargetLift = depth + 0.05
+            lidTargetTilt = 0
+        } else if open {
+            lidTargetLift = depth + 0.06 + (lidFit?.edge ?? 0) * 0.4
+            lidTargetTilt = 0.35
+        } else {
+            lidTargetLift = 0
+            lidTargetTilt = 0
+        }
+        setFocusHeight(focusHeight)
+    }
+
+    private func updateLidTransform() {
+        lid.position = [0, (lidFit?.seat ?? 0) + lidLift, 0]
+        lid.orientation = simd_quatf(angle: lidTilt, axis: [1, 0, 0])
+    }
+
+    /// 蓋子頂面曲線的原點（蓋緣頂端）在陶器座標裡的高度：畫曲線、拉曲線時加上這個高度
+    var lidCurveOffset: Float {
+        guard let fit = lidFit else { return 0 }
+        return fit.seat + fit.band + lidLift
     }
 
     /// 重新產生陶器網格。連續拖曳時只保留最新的一份，避免排隊
@@ -534,7 +638,7 @@ final class PotteryScene {
 
     /// 第 k 個頂點的角度。圓（sides = 0）取 count 個點；
     /// 多邊形讓底邊朝下、三角形尖角朝上，四方形的邊與座標軸平行
-    private static func vertexAngle(_ k: Int, sides: Int, count: Int) -> Double {
+    nonisolated private static func vertexAngle(_ k: Int, sides: Int, count: Int) -> Double {
         let n = Double(count)
         if sides == 0 { return 2 * .pi * Double(k) / n }
         return 2 * .pi * Double(k) / n + .pi / n - .pi / 2
@@ -545,16 +649,16 @@ final class PotteryScene {
     /// 多邊形的輪廓是「直線 + 圓弧倒角」交替；直線與圓弧各自成「段」，段與段之間頂點重複，
     /// 法線各算各的，所以平面保持平、轉角圓滑；兩段交界處的切線相同，看不出接縫。
     /// 花紋與照片的 u 沿整圈連續（t），不再每個面重來
-    private struct Column {
+    struct Column {
         var unit: SIMD2<Float>   // 外接圓半徑為 1 時，輪廓上的位置（局部座標）
         var t: Float
         var patternU: Float      // 花紋貼圖的 u
         var segment: Int
     }
 
-    private static let columnsAround = 96     // 繞一圈約幾欄
+    nonisolated private static let columnsAround = 96     // 繞一圈約幾欄
 
-    private static func makeColumns(sides: Int) -> [Column] {
+    nonisolated static func makeColumns(sides: Int) -> [Column] {
         if sides == 0 {
             return (0...columnsAround).map { k in
                 let t = Float(k) / Float(columnsAround)
@@ -646,14 +750,18 @@ final class PotteryScene {
     /// 所以不論陶器多粗，照片的比例都不會被拉長或壓扁
     /// 三層的網格：0 外側、1 內壁、2 內底（某一層沒有三角形就是 nil）
     private static func makeVesselLayers(_ spec: VesselSpec) -> [MeshResource?] {
-        let geometry = makeGeometry(spec)
-        return (0..<3).map { layer in
+        meshes(from: makeGeometry(spec), layers: 3, name: "pot")
+    }
+
+    /// 依每個三角形的材質把網格拆成幾個 MeshResource（某一層沒有三角形就是 nil）
+    static func meshes(from geometry: VesselGeometry, layers: Int, name: String) -> [MeshResource?] {
+        (0..<layers).map { layer in
             var indices: [UInt32] = []
             for face in 0..<geometry.faceMaterials.count where geometry.faceMaterials[face] == UInt32(layer) {
                 indices += geometry.indices[(3 * face)..<(3 * face + 3)]
             }
             guard !indices.isEmpty else { return nil }
-            var descriptor = MeshDescriptor(name: "pot\(layer)")
+            var descriptor = MeshDescriptor(name: "\(name)\(layer)")
             descriptor.positions = MeshBuffer(geometry.positions)
             descriptor.normals = MeshBuffer(geometry.normals)
             descriptor.tangents = MeshBuffer(geometry.tangents)
@@ -681,7 +789,7 @@ final class PotteryScene {
         var faceMaterials: [UInt32] = []
         var currentMaterial: UInt32 = 0
 
-        let inner = innerScales(spec)
+        let inner = spec.innerScales
 
         /// scale：1 是外壁；inner 傳負數，代表用這一層的內壁比例
         func point(_ column: Int, _ layer: Int, scale: Float) -> SIMD3<Float> {
@@ -829,15 +937,18 @@ final class PotteryScene {
         currentMaterial = 2
         addDisc(scale: inner[0] * 0.999, y: baseThickness, facing: [0, 1, 0])
 
-        return VesselGeometry(positions: positions, normals: normals, tangents: tangents, bitangents: bitangents,
-                              uvs: uvs, indices: indices, faceMaterials: faceMaterials)
+        var geometry = VesselGeometry(positions: positions, normals: normals, tangents: tangents, bitangents: bitangents,
+                                      uvs: uvs, indices: indices, faceMaterials: faceMaterials)
+        // 嵌蓋：壺口內加一圈承口（屬於內壁）
+        if spec.ledge, let ledge = makeLedge(spec) { geometry.append(ledge) }
+        return geometry
     }
 
     /// 模擬器專用：蓋在開口上的深色薄片（世界座標，已含頂層的扭轉角度）
     private static func makeCap(_ spec: VesselSpec) -> MeshResource? {
         // 輪廓與陶壁相同（含圓弧倒角）；欄是頭尾重複的一圈，扇形的三角形就沿著它排
         let outline = makeColumns(sides: spec.sides).map(\.unit)
-        let radius = spec.radii[spec.radii.count - 1] * (innerScales(spec).last ?? 0.9) * 0.98
+        let radius = spec.radii[spec.radii.count - 1] * (spec.innerScales.last ?? 0.9) * 0.98
         let y = spec.height - 0.002
         let cosTwist = cos(spec.twist), sinTwist = sin(spec.twist)
         var positions: [SIMD3<Float>] = [[0, y, 0]]
@@ -1292,4 +1403,18 @@ struct VesselGeometry {
     var uvs: [SIMD2<Float>]
     var indices: [UInt32]
     var faceMaterials: [UInt32]
+
+    static let empty = VesselGeometry(positions: [], normals: [], tangents: [], bitangents: [], uvs: [], indices: [], faceMaterials: [])
+
+    /// 把另一份網格接在後面（三角形的頂點編號往後移）
+    mutating func append(_ other: VesselGeometry) {
+        let offset = UInt32(positions.count)
+        positions += other.positions
+        normals += other.normals
+        tangents += other.tangents
+        bitangents += other.bitangents
+        uvs += other.uvs
+        indices += other.indices.map { $0 + offset }
+        faceMaterials += other.faceMaterials
+    }
 }

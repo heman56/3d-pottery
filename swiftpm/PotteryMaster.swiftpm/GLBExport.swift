@@ -3,6 +3,7 @@ import simd
 
 /// 把陶器匯出成 glTF 二進位（.glb），可以直接拖進 Blender。
 /// 單位公尺、Y 軸朝上、逆時針為正面，和畫面上的座標一致；外側、內壁、內底是三個材質（三個 primitive）。
+/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手也是另一個物件（node「Handle」）。
 /// 材質對照：baseColor＝釉色×花紋貼圖，roughness／metallic 依質感，亮釉加 KHR_materials_clearcoat，
 /// 發光用 emissive，拉坯紋是 normalTexture。
 /// 玻璃用 alphaMode BLEND（一般檢視器看得到半透明），再加上 KHR_materials_transmission／ior／volume：
@@ -16,6 +17,9 @@ enum GLBExport {
         var pattern: PotteryModel.Pattern
         var finish: Finish
         var glass = GlassStyle()
+        var lid: Lid?
+        var handle: Handle?
+        var handleCurve: ProfileCurve?
         var ridges: Bool
         var ridgeSeed: UInt32 = 0
         var photo: UIImage?
@@ -47,13 +51,31 @@ enum GLBExport {
         let geometry = PotteryScene.makeGeometry(input.spec)
         var binary = BinaryBuilder()
 
-        // 頂點屬性（三個 primitive 共用）
-        // SIMD3<Float> 在記憶體裡佔 16 位元組（有補位），glTF 要緊密的 12 位元組，所以先攤平成 Float
-        func flat(_ values: [SIMD3<Float>]) -> [Float] { values.flatMap { [$0.x, $0.y, $0.z] } }
-        let flippedUVs = geometry.uvs.flatMap { [$0.x, 1 - $0.y] }
-        let positionAccessor = binary.addAccessor(flat(geometry.positions), type: "VEC3", target: 34962, bounds: true)
-        let normalAccessor = binary.addAccessor(flat(geometry.normals), type: "VEC3", target: 34962)
-        let uvAccessor = binary.addAccessor(flippedUVs, type: "VEC2", target: 34962)
+        /// 一份網格 → glTF 的 primitive：頂點屬性大家共用，依材質把三角形分組，每組一個 primitive。
+        /// SIMD3<Float> 在記憶體裡佔 16 位元組（有補位），glTF 要緊密的 12 位元組，所以先攤平成 Float
+        func primitives(of geometry: VesselGeometry) -> [[String: Any]] {
+            func flat(_ values: [SIMD3<Float>]) -> [Float] { values.flatMap { [$0.x, $0.y, $0.z] } }
+            let flippedUVs = geometry.uvs.flatMap { [$0.x, 1 - $0.y] }
+            let positionAccessor = binary.addAccessor(flat(geometry.positions), type: "VEC3", target: 34962, bounds: true)
+            let normalAccessor = binary.addAccessor(flat(geometry.normals), type: "VEC3", target: 34962)
+            let uvAccessor = binary.addAccessor(flippedUVs, type: "VEC2", target: 34962)
+            var result: [[String: Any]] = []
+            for materialIndex in 0..<3 {
+                var indices: [UInt32] = []
+                for face in 0..<geometry.faceMaterials.count where geometry.faceMaterials[face] == UInt32(materialIndex) {
+                    indices += geometry.indices[(3 * face)..<(3 * face + 3)]
+                }
+                guard !indices.isEmpty else { continue }
+                let indexAccessor = binary.addAccessor(indices, type: "SCALAR", target: 34963)
+                result.append([
+                    "attributes": ["POSITION": positionAccessor, "NORMAL": normalAccessor, "TEXCOORD_0": uvAccessor],
+                    "indices": indexAccessor,
+                    "material": materialIndex,
+                    "mode": 4,
+                ])
+            }
+            return result
+        }
 
         // 貼圖
         var images: [[String: Any]] = []
@@ -127,29 +149,25 @@ enum GLBExport {
             material(name: "InteriorFloor", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: nil),
         ]
 
-        // 依材質把三角形分組，每組一個 primitive
-        var primitives: [[String: Any]] = []
-        for materialIndex in 0..<3 {
-            var indices: [UInt32] = []
-            for face in 0..<geometry.faceMaterials.count where geometry.faceMaterials[face] == UInt32(materialIndex) {
-                indices += geometry.indices[(3 * face)..<(3 * face + 3)]
-            }
-            guard !indices.isEmpty else { continue }
-            let indexAccessor = binary.addAccessor(indices, type: "SCALAR", target: 34963)
-            primitives.append([
-                "attributes": ["POSITION": positionAccessor, "NORMAL": normalAccessor, "TEXCOORD_0": uvAccessor],
-                "indices": indexAccessor,
-                "material": materialIndex,
-                "mode": 4,
-            ])
+        // 壺身；有蓋子就再加一個物件，蓋在壺口上（蓋子外面用 0 號材質、底下用 1 號，和壺身成套）
+        var meshes: [[String: Any]] = [["name": "Pottery", "primitives": primitives(of: geometry)]]
+        var nodes: [[String: Any]] = [["name": "Pottery", "mesh": 0]]
+        if let lid = input.lid {
+            let made = PotteryScene.makeLidGeometry(lid, spec: input.spec)
+            meshes.append(["name": "Lid", "primitives": primitives(of: made.geometry)])
+            nodes.append(["name": "Lid", "mesh": meshes.count - 1, "translation": [0, Double(made.fit.seat), 0]])
+        }
+        if let handle = input.handle, let curve = input.handleCurve {
+            meshes.append(["name": "Handle", "primitives": primitives(of: PotteryScene.makeHandleGeometry(handle, curve: curve, spec: input.spec))])
+            nodes.append(["name": "Handle", "mesh": meshes.count - 1])
         }
 
         var root: [String: Any] = [
             "asset": ["version": "2.0", "generator": "製陶大師"],
             "scene": 0,
-            "scenes": [["nodes": [0]]],
-            "nodes": [["name": "Pottery", "mesh": 0]],
-            "meshes": [["name": "Pottery", "primitives": primitives]],
+            "scenes": [["nodes": Array(nodes.indices)]],
+            "nodes": nodes,
+            "meshes": meshes,
             "materials": materials,
             "accessors": binary.accessors,
             "bufferViews": binary.bufferViews,

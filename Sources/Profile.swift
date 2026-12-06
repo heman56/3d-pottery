@@ -9,6 +9,11 @@ import simd
 ///   控制點 2 = 終點 + 終點的「入」控制桿、終點 = 上面的錨點
 struct ProfileCurve: Codable, Equatable {
     var anchors: [Anchor]
+    /// 相鄰兩個錨點至少差多高（公尺）。壺身用 minGap；蓋子很矮，用比較小的值
+    var gap: Float = ProfileCurve.minGap
+
+    /// 存檔只存錨點（gap 不存，讀回來用預設值）
+    enum CodingKeys: String, CodingKey { case anchors }
 
     struct Anchor: Codable, Equatable {
         /// 錨點的位置：x 半徑、y 高度
@@ -145,10 +150,10 @@ struct ProfileCurve: Codable, Equatable {
         if i == 0 {
             p.y = 0
         } else if i == count - 1 {
-            let lowest = max(topHeights.lowerBound, anchors[i - 1].point.y + Self.minGap)
+            let lowest = max(topHeights.lowerBound, anchors[i - 1].point.y + gap)
             p.y = min(max(p.y, lowest), topHeights.upperBound)
         } else {
-            p.y = min(max(p.y, anchors[i - 1].point.y + Self.minGap), anchors[i + 1].point.y - Self.minGap)
+            p.y = min(max(p.y, anchors[i - 1].point.y + gap), anchors[i + 1].point.y - gap)
         }
         anchors[i].point = p
     }
@@ -211,7 +216,7 @@ struct ProfileCurve: Codable, Equatable {
         let p01 = mix(s.p0, s.p1, t: t), p12 = mix(s.p1, s.p2, t: t), p23 = mix(s.p2, s.p3, t: t)
         let p012 = mix(p01, p12, t: t), p123 = mix(p12, p23, t: t)
         let p = mix(p012, p123, t: t)
-        guard p.y - s.p0.y >= Self.minGap, s.p3.y - p.y >= Self.minGap else { return nil }
+        guard p.y - s.p0.y >= gap, s.p3.y - p.y >= gap else { return nil }
 
         // 相鄰兩個錨點的控制桿要固定下來；最底、最頂的自動控制桿還會看隔一個的鄰居，也一起固定
         freeze(k)
