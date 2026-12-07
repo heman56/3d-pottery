@@ -55,7 +55,8 @@ enum PotteryMaterial {
     /// 玻璃用 glass 的不透明度；opacityMask 是「彩繪玻璃」的不透明度貼圖（花紋的地方不透明、底透明），有的話取代單一的不透明度。
     /// PhysicallyBasedMaterial 是 struct，指定時會複製一份，所以下面每種質感都是在同一份基本設定上改幾個屬性
     static func make(color: PlatformColor, finish: Finish, wireframe: Bool, texture: TextureResource?, normalMap: TextureResource? = nil, heat: Float = 0,
-                     glass: GlassStyle = GlassStyle(), opacityMask: TextureResource? = nil) -> any Material {
+                     glass: GlassStyle = GlassStyle(), opacityMask: TextureResource? = nil,
+                     metallicMap: TextureResource? = nil, roughnessMap: TextureResource? = nil) -> any Material {
         #if targetEnvironment(simulator)
         // Intel 模擬器編譯光照材質會當機，改用不受光照影響的 UnlitMaterial，並用顏色與透明度做近似
         var material: UnlitMaterial
@@ -132,6 +133,14 @@ enum PotteryMaterial {
             // 有貼圖（尤其照片是白色色調）時 2.0 會過曝成一片白，降低一些
             material.emissiveIntensity = texture == nil ? 2.0 : 0.45
         }
+        // 描金（分段紋飾的金色）：金屬貼圖裡描金的地方是 1；粗糙度貼圖乘上這種質感原本的粗糙度，描金的地方比較光滑。
+        // 玻璃（半透明）和金屬質感（整件都是金屬）不用
+        if let metallicMap, finish != .glass, finish != .metallic {
+            material.metallic = .init(scale: 1, texture: .init(metallicMap))
+            if let roughnessMap {
+                material.roughness = .init(scale: roughnessScale(finish), texture: .init(roughnessMap))
+            }
+        }
         if heat > 0 {
             // 入窯：自發光，顏色隨溫度由暗紅、橘紅到黃白；沿用原本的釉色、花紋、質感當底
             material.emissiveColor = .init(color: Self.heatColor(heat))
@@ -140,6 +149,17 @@ enum PotteryMaterial {
         if wireframe { material.triangleFillMode = .lines }
         return material
         #endif
+    }
+
+    /// 各種質感的粗糙度（描金的粗糙度貼圖以它為準）
+    static func roughnessScale(_ finish: Finish) -> Float {
+        switch finish {
+        case .matte: 0.95
+        case .glossy: 0.35
+        case .metallic: 0.28
+        case .glass: 0.03
+        case .glow: 0.6
+        }
     }
 
     /// 拉坯紋的法線貼圖。seed 決定這件陶器的紋路，同一個 seed 一定畫出同一張；seed 0 是最早版本固定的紋路（舊作品檔用）。

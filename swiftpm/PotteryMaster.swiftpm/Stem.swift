@@ -67,6 +67,24 @@ struct Stem: Codable, Equatable {
         anchors = c.anchors
     }
 
+    /// 外壁的輪廓（由杯腳外緣往上到接壺身的地方），網格和花紋的尺寸都用這一串點
+    static func outline(_ curve: ProfileCurve) -> [SIMD2<Float>] {
+        var samples: [SIMD2<Float>] = []
+        for segment in curve.segments {
+            for k in 0...16 where !(k == 0 && !samples.isEmpty) {
+                let p = segment.point(at: Float(k) / 16)
+                samples.append([max(p.x, minRadius * 0.5), p.y])
+            }
+        }
+        return samples
+    }
+
+    /// 外壁沿著輪廓的長度（公尺）
+    static func outlineLength(_ curve: ProfileCurve) -> Float {
+        let points = outline(curve)
+        return zip(points, points.dropFirst()).reduce(Float(0)) { $0 + simd_distance($1.0, $1.1) }
+    }
+
     /// 實際用的曲線：最頂的錨點接在壺身底部（半徑等於壺身最底一層的半徑），最底的錨點貼著轉盤
     func resolved(bottomRadius r0: Float) -> ProfileCurve {
         var c = curve
@@ -96,17 +114,16 @@ extension PotteryScene {
     /// 實心的，所以沒有內壁；頂端不封口，由壺身的外底面蓋住。和壺身同一個材質（上釉、有花紋）。
     /// 底面形狀跟著壺身（四方的壺身配四方的高足），扭轉角度在壺身底部是 0，所以接得剛好
     static func makeStemGeometry(_ curve: ProfileCurve, spec: VesselSpec) -> VesselGeometry {
-        var samples: [SIMD2<Float>] = []
-        for segment in curve.segments {
-            for k in 0...16 where !(k == 0 && !samples.isEmpty) {
-                let p = segment.point(at: Float(k) / 16)
-                samples.append([max(p.x, Stem.minRadius * 0.5), p.y])
-            }
-        }
+        let samples = Stem.outline(curve)
         guard let bottom = samples.first else { return .empty }
+        let columns = makeColumns(sides: spec.sides)
         var mesh = MeshBuilder()
-        revolve([[[0, 0], [bottom.x, 0]], samples], columns: makeColumns(sides: spec.sides), twist: 0,
-                tiles: spec.tiles, shift: spec.patternShift, heightV: spec.totalHeight, into: &mesh)
+        // 底面：藏在下面，v 固定在 0（花紋的最下緣）
+        revolve([[[0, 0], [bottom.x, 0]]], columns: columns, twist: 0, tiles: spec.tiles, shift: spec.patternShift,
+                arcV: (0, 1e6), into: &mesh)
+        // 外壁：v 從杯腳外緣沿表面量起，和壺身接在一起
+        revolve([samples], columns: columns, twist: 0, tiles: spec.tiles, shift: spec.patternShift,
+                arcV: (0, spec.surfaceLength), into: &mesh)
         return mesh.geometry
     }
 }

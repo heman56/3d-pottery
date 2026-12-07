@@ -24,6 +24,8 @@ enum GLBExport {
         var spoutCurve: ProfileCurve?
         /// 高足的輪廓（已接上壺身底部）；有高足時壺身和其他配件都往上墊高
         var stemCurve: ProfileCurve?
+        /// 分段紋飾（有的話，壺身與高足用紋飾的貼圖；蓋子、把手、壺嘴用整面花紋的另一個材質）
+        var decoration: DecorationSpec?
         var ridges: Bool
         var ridgeSeed: UInt32 = 0
         var photo: UIImage?
@@ -32,6 +34,11 @@ enum GLBExport {
     /// 彩繪玻璃的顏色貼圖：花紋的顏色，加上不透明度當 alpha（和畫面上的不透明度貼圖相同）
     static func stainedGlassImage(_ pattern: PotteryModel.Pattern, opacity: Float) -> CGImage? {
         guard let color = PotteryScene.patternImage(pattern), let mask = PotteryScene.stainedGlassMask(pattern, opacity: opacity) else { return nil }
+        return withAlpha(color, mask: mask)
+    }
+
+    /// 顏色貼圖加上 alpha（mask 的亮度），尺寸照 mask
+    static func withAlpha(_ color: CGImage, mask: CGImage) -> CGImage? {
         let width = mask.width, height = mask.height
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -49,6 +56,28 @@ enum GLBExport {
             pixels[4 * i + 3] = UInt8(a)
         }
         return context.makeImage()
+    }
+
+    /// glTF 的金屬／粗糙度貼圖：G 是粗糙度、B 是金屬（R 不用）
+    static func metalRoughImage(metallic: CGImage, roughness: CGImage) -> CGImage? {
+        let width = metallic.width, height = metallic.height
+        func gray(_ image: CGImage) -> [UInt8]? {
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                  let data = context.data else { return nil }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return Array(UnsafeBufferPointer(start: data.bindMemory(to: UInt8.self, capacity: width * height), count: width * height))
+        }
+        guard let metal = gray(metallic), let rough = gray(roughness) else { return nil }
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for i in 0..<(width * height) {
+            pixels[4 * i + 1] = rough[i]
+            pixels[4 * i + 2] = metal[i]
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     static func make(_ input: Input) -> Data? {
@@ -103,13 +132,38 @@ enum GLBExport {
         if let colorImage { textures.append(["source": colorImage, "sampler": 0]); colorTexture = textures.count - 1 }
         if let normalImage { textures.append(["source": normalImage, "sampler": 0]); normalTexture = textures.count - 1 }
 
+        // 分段紋飾：和畫面上同一張貼圖（玻璃時不透明度放進 alpha）；有描金時再加金屬／粗糙度貼圖
+        var decoratedTexture: Int?, metalRoughTexture: Int?
+        if let decoration = input.decoration {
+            let usesPhoto = decoration.pattern == .photo && input.photo != nil
+            let base: CGImage? = decoration.pattern == .plain ? nil
+                : usesPhoto ? input.photo.flatMap(PotteryScene.photoImage)
+                : decoration.pattern == .photo ? nil : PotteryScene.patternImage(decoration.pattern)
+            if let images = DecorationRenderer.render(decoration, base: base, baseTiled: usesPhoto || decoration.pattern.isTexture,
+                                                      glassOpacity: isGlass ? input.glass.opacity : nil) {
+                let color = images.opacity.flatMap { withAlpha(images.color, mask: $0) } ?? images.color
+                if let index = addImage(color) {
+                    textures.append(["source": index, "sampler": 0])
+                    decoratedTexture = textures.count - 1
+                }
+                if let metallic = images.metallic, let roughness = images.roughness,
+                   let index = addImage(metalRoughImage(metallic: metallic, roughness: roughness)) {
+                    textures.append(["source": index, "sampler": 0])
+                    metalRoughTexture = textures.count - 1
+                }
+            }
+        }
+
         // 材質：0 外側、1 內壁、2 內底
         let glaze = input.glaze.color
         let outerColor = (usePhoto || input.pattern.isTexture) ? UIColor.white : glaze
         let interiorColor = isGlass ? ((usePhoto || input.pattern.isTexture) ? UIColor.white : glaze) : glaze.shaded(by: 0.5)
         var extensionsUsed: Set<String> = []
-        func material(name: String, color: UIColor, finish: Finish, colorTexture: Int?, normalTexture: Int?) -> [String: Any] {
-            let alpha = finish != .glass ? 1 : (colorTexture != nil && stained ? 1 : Double(input.glass.opacity))
+        /// textureAlpha：顏色貼圖的 alpha 就是不透明度（彩繪玻璃）；metalRough：描金的金屬／粗糙度貼圖
+        func material(name: String, color: UIColor, finish: Finish, colorTexture: Int?, normalTexture: Int?,
+                      textureAlpha: Bool? = nil, metalRough: Int? = nil) -> [String: Any] {
+            let alphaInTexture = textureAlpha ?? stained
+            let alpha = finish != .glass ? 1 : (colorTexture != nil && alphaInTexture ? 1 : Double(input.glass.opacity))
             var base: [String: Any] = ["baseColorFactor": linear(color, alpha: alpha)]
             if let colorTexture { base["baseColorTexture"] = ["index": colorTexture] }
             var roughness = 0.95, metallic = 0.0
@@ -138,6 +192,11 @@ enum GLBExport {
                 if let colorTexture { result["emissiveTexture"] = ["index": colorTexture] }
                 extensions["KHR_materials_emissive_strength"] = ["emissiveStrength": 2.0]
             }
+            if let metalRough, finish != .glass, finish != .metallic {
+                // 貼圖裡描金的地方金屬是 1、粗糙度比較低；其餘照這種質感
+                base["metallicRoughnessTexture"] = ["index": metalRough]
+                metallic = 1
+            }
             base["roughnessFactor"] = roughness
             base["metallicFactor"] = metallic
             result["pbrMetallicRoughness"] = base
@@ -148,13 +207,21 @@ enum GLBExport {
             }
             return result
         }
-        let materials = [
+        var materials: [[String: Any]] = [
             material(name: "Glaze", color: outerColor, finish: input.finish, colorTexture: colorTexture, normalTexture: normalTexture),
             material(name: "Interior", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: isGlass ? nil : normalTexture),
             material(name: "InteriorFloor", color: interiorColor, finish: isGlass ? .glass : .matte, colorTexture: nil, normalTexture: nil),
             // 3：壺嘴的出水孔與管子深處（深色）
             material(name: "SpoutHole", color: glaze.shaded(by: 0.12), finish: .matte, colorTexture: nil, normalTexture: nil),
-        ]
+        ] + (decoratedTexture == nil ? [] : [
+            // 4：有分段紋飾時，蓋子、把手、壺嘴用整面花紋（0 號材質換成壺身與高足的紋飾）
+            material(name: "Parts", color: outerColor, finish: input.finish, colorTexture: colorTexture, normalTexture: normalTexture),
+        ])
+        if let decoratedTexture {
+            materials[0] = material(name: "Glaze", color: .white, finish: input.finish, colorTexture: decoratedTexture,
+                                    normalTexture: normalTexture, textureAlpha: isGlass, metalRough: metalRoughTexture)
+        }
+        let parts = decoratedTexture == nil ? 0 : 4
 
         // 壺身；有蓋子就再加一個物件，蓋在壺口上（蓋子外面用 0 號材質、底下用 1 號，和壺身成套）
         // 有高足時，壺身和蓋子、把手、壺嘴都坐在高足上面（往上移高足的高度）
@@ -163,16 +230,17 @@ enum GLBExport {
         var nodes: [[String: Any]] = [["name": "Pottery", "mesh": 0, "translation": [0, base, 0]]]
         if let lid = input.lid {
             let made = PotteryScene.makeLidGeometry(lid, spec: input.spec)
-            meshes.append(["name": "Lid", "primitives": primitives(of: made.geometry)])
+            meshes.append(["name": "Lid", "primitives": primitives(of: made.geometry, layerMaterials: [parts, 1, 2])])
             nodes.append(["name": "Lid", "mesh": meshes.count - 1, "translation": [0, base + Double(made.fit.seat), 0]])
         }
         if let handle = input.handle, let curve = input.handleCurve {
-            meshes.append(["name": "Handle", "primitives": primitives(of: PotteryScene.makeHandleGeometry(handle, curve: curve, spec: input.spec))])
+            meshes.append(["name": "Handle", "primitives": primitives(of: PotteryScene.makeHandleGeometry(handle, curve: curve, spec: input.spec),
+                                                                       layerMaterials: [parts])])
             nodes.append(["name": "Handle", "mesh": meshes.count - 1, "translation": [0, base, 0]])
         }
         if let spout = input.spout, let curve = input.spoutCurve {
             let made = PotteryScene.makeSpoutGeometry(spout, curve: curve, spec: input.spec, holes: !isGlass)
-            meshes.append(["name": "Spout", "primitives": primitives(of: made, layerMaterials: [0, 1, 3])])
+            meshes.append(["name": "Spout", "primitives": primitives(of: made, layerMaterials: [parts, 1, 3])])
             nodes.append(["name": "Spout", "mesh": meshes.count - 1, "translation": [0, base, 0]])
         }
         if let curve = input.stemCurve {

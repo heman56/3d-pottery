@@ -162,10 +162,10 @@ extension PotteryScene {
     /// 把幾段折線（x = 外接圓半徑、y = 高度，公尺）繞轉軸轉一圈，做成曲面。
     /// 法線在折線前進方向的右手邊：往上走的外壁朝外、往中心走的頂面朝上、往下走的內壁朝軸心。
     /// 每一段各自算法線，段與段之間是尖角。v 依整條折線的長度從 0 到 1。
-    /// heightV：有值（而且不是照片拼貼）時，v 改用高度算：v = (y + heightOffset) / heightV，
-    /// 高足和壺身用同一把尺（整件從轉盤到口沿是 0 到 1），花紋和分段紋飾才接得起來
+    /// arcV：有值（而且不是照片拼貼）時，v = (start + 沿折線走過的長度) / total。
+    /// 高足和壺身用同一把尺（整件從杯腳沿著表面量到口沿是 0 到 1），花紋和分段紋飾才接得起來
     static func revolve(_ pieces: [[SIMD2<Float>]], columns: [Column], twist: Float, tiles: TileSpec?, shift: Float = 0,
-                        heightV: Float? = nil, heightOffset: Float = 0, into mesh: inout MeshBuilder) {
+                        arcV: (start: Float, total: Float)? = nil, into mesh: inout MeshBuilder) {
         let strips = (0..<(columns.count - 1)).filter { columns[$0].segment == columns[$0 + 1].segment }
         let cosT = cos(twist), sinT = sin(twist)
         /// 局部的 (x, y) → 世界的 (x, 0, -y)，含扭轉（和陶壁的 point() 相同）
@@ -210,8 +210,8 @@ extension PotteryScene {
                 let d = piece[min(i + 1, m - 1)] - piece[max(i - 1, 0)]
                 let n2 = simd_length(d) > 1e-9 ? simd_normalize(SIMD2<Float>(d.y, -d.x)) : SIMD2<Float>(0, 1)
                 let v: Float
-                if tiles == nil, let heightV, heightV > 0 {
-                    v = (piece[i].y + heightOffset) / heightV
+                if tiles == nil, let arcV, arcV.total > 0 {
+                    v = (arcV.start + travelled + along) / arcV.total
                 } else {
                     v = (travelled + along) / total * vScale
                 }

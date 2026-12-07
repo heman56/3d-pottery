@@ -22,3 +22,9 @@
 | texture-green-stone.jpg | 青石 | ambientCG Travertine011（https://ambientcg.com/view?id=Travertine011） |
 | texture-star-terrazzo.jpg | 星空 | ambientCG Terrazzo015（https://ambientcg.com/view?id=Terrazzo015） |
 | texture-speckled.jpg | 粗陶 | ambientCG Granite006A（https://ambientcg.com/view?id=Granite006A） |
+
+## 分段紋飾的紋樣（`Ornaments/`）
+
+回紋、如意雲頭、蓮瓣、蕉葉、卷草、纏枝花、海水、錢紋、聯珠、山形、瓔珞、雲紋、菱格、繩紋與八種線條，
+都是製陶大師自己用程式畫的（`tools/ornaments/make_ornaments.py`），和程式碼一樣以 MIT 授權釋出。
+改了那支程式之後重新執行，再跑 `tools/sync-swiftpm.sh` 同步到 Swift Playgrounds 的套件。

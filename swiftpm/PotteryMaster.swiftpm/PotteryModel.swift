@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import simd
 
 /// 陶器的資料：從底到口每一層的外半徑（公尺）、底面形狀、扭轉角度與釉色。
 /// 「半徑」一律指底面的外接圓半徑（正多邊形的中心到頂點，正方形就是對角線的一半）
@@ -41,6 +42,8 @@ final class PotteryModel {
     private(set) var spout: Spout?
     /// 高足：杯柄＋杯腳（nil 就是沒有高足，壺身直接放在轉盤上）
     private(set) var stem: Stem?
+    /// 分段紋飾：由下往上一段段的二方連續紋樣與線條（空的就只有整面花紋）
+    private(set) var bands: [Band] = []
 
     enum EditTarget { case body, lid, handle, spout, stem }
     private(set) var glaze: Glaze = .clay
@@ -71,14 +74,15 @@ final class PotteryModel {
 
     /// 重新擠出陶器所需的全部資料
     var spec: VesselSpec {
-        let tiled = (pattern == .photo && photo != nil) || pattern.isTexture
+        // 有分段紋飾時，紋理與照片的拼貼直接畫進紋飾的貼圖裡，網格就不用拼貼的 UV
+        let tiled = ((pattern == .photo && photo != nil) || pattern.isTexture) && bands.isEmpty
         let tiles = tiled ? TileSpec(around: tilesAround, up: tilesUp) : nil
         return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles,
                           wallThickness: finish == .glass ? 0.003 : 0.006, ledge: lid?.style == .inset,
                           foot: foot?.spec(bottomRadius: radii[0]),
                           // 有壺嘴時，花紋的中心從正面（壺嘴的位置）轉到側面
                           patternShift: spout == nil ? 0 : 0.25,
-                          stemHeight: stemHeight)
+                          stemHeight: stemHeight, stemLength: stemCurve.map(Stem.outlineLength) ?? 0)
     }
 
     /// 高足的高度：壺身往上墊高這麼多（沒有高足是 0）
@@ -172,12 +176,14 @@ final class PotteryModel {
         var foot: Foot?
         var spout: Spout?
         var stem: Stem?
+        var bands: [Band]
     }
 
     var mark: Mark {
         Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass,
              ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
-             profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout, stem: stem)
+             profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout, stem: stem,
+             bands: bands)
     }
 
     /// 有改動還沒存。退回到存檔時的樣子就又算沒改動
@@ -212,6 +218,7 @@ final class PotteryModel {
         foot = nil
         spout = nil
         stem = nil
+        bands = []
         editTarget = .body
         lidOpen = false
         markSaved(name: nil, url: nil)
@@ -239,6 +246,7 @@ final class PotteryModel {
         var foot: Foot?
         var spout: Spout?
         var stem: Stem?
+        var bands: [Band]
     }
 
     private static let historyLimit = 60
@@ -253,7 +261,7 @@ final class PotteryModel {
     private var snapshot: Snapshot {
         Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass, ridges: ridges,
                  tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout,
-                 stem: stem)
+                 stem: stem, bands: bands)
     }
 
     private func restore(_ s: Snapshot) {
@@ -274,6 +282,7 @@ final class PotteryModel {
         foot = s.foot
         spout = s.spout
         stem = s.stem
+        bands = s.bands
         if lid == nil {
             lidOpen = false
             if editTarget == .lid { editTarget = .body }
@@ -368,7 +377,7 @@ final class PotteryModel {
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
                         photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height,
                         glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle, foot: foot, spout: spout,
-                        stem: stem)
+                        stem: stem, bands: bands.isEmpty ? nil : bands)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
@@ -407,6 +416,7 @@ final class PotteryModel {
         stem = document.stem?.validated(bottomRadius: radii[0])
         // 高足和圈足不會同時有（舊版 App 存不出來；保險起見以高足為準）
         if stem != nil { foot = nil }
+        bands = (document.bands ?? []).prefix(Band.maxCount).map { $0.validated() }
         editTarget = .body
         lidOpen = false
         fileName = name
@@ -874,6 +884,121 @@ final class PotteryModel {
         spout?.tip = min(max(value, 0), 1)
     }
 
+    // MARK: 分段紋飾
+
+    /// 外表面的輪廓：從杯腳（或底部）沿著表面走到口沿，每一點的半徑與走過的長度（公尺）
+    private var surfaceProfile: [(radius: Float, arc: Float)] {
+        var points: [SIMD2<Float>] = stemCurve.map(Stem.outline) ?? []
+        let base = stemHeight
+        let dy = height / Float(max(radii.count - 1, 1))
+        for (i, r) in radii.enumerated() { points.append([r, base + Float(i) * dy]) }
+        var result: [(radius: Float, arc: Float)] = []
+        var arc: Float = 0
+        for (i, p) in points.enumerated() {
+            if i > 0 { arc += simd_distance(p, points[i - 1]) }
+            result.append((p.x, arc))
+        }
+        return result
+    }
+
+    /// 繞一圈重複幾次：依這一段中間的周長與這一段的寬度，讓單位紋樣保持原本的長寬比；再乘上疏密
+    private func repeats(_ band: Band, profile: [(radius: Float, arc: Float)]) -> Int {
+        guard let total = profile.last?.arc, total > 0 else { return 12 }
+        let target = (band.start + band.end) / 2 * total
+        var radius = profile[0].radius
+        for i in profile.indices.dropFirst() where profile[i].arc >= target {
+            let a = profile[i - 1], b = profile[i]
+            let f = b.arc > a.arc ? (target - a.arc) / (b.arc - a.arc) : 0
+            radius = a.radius + (b.radius - a.radius) * f
+            break
+        }
+        let circumference = radius * Self.outlinePerimeter(sides: baseShape.sides)
+        let cell = max(band.width * total, 0.001) * band.ornament.aspect
+        let count = circumference / cell * pow(2, band.density)
+        return min(max(Int(count.rounded()), 1), 240)
+    }
+
+    /// 畫面與匯出用的紋飾資料（沒有分段紋飾就是 nil）
+    var decoration: DecorationSpec? {
+        guard !bands.isEmpty else { return nil }
+        let profile = surfaceProfile
+        let resolved = bands.map { band in
+            ResolvedBand(ornament: band.ornament, ink: band.ink.color(glaze: glaze.color).rgb, metal: band.ink.isMetal,
+                         start: band.start, end: band.end, flipped: band.flipped, repeats: repeats(band, profile: profile))
+        }
+        return DecorationSpec(bands: resolved, pattern: pattern, glaze: glaze.color.rgb, tilesAround: tilesAround, tilesUp: tilesUp)
+    }
+
+    /// 加一段紋飾：放在目前最大的空白裡。回傳新那一段的 id（已經滿了就是 nil）
+    @discardableResult
+    func addBand(_ ornament: Ornament = .keyFret) -> UUID? {
+        guard bands.count < Band.maxCount else { return nil }
+        let sorted = bands.sorted { $0.start < $1.start }
+        var gap: (start: Float, end: Float) = (0, 0)
+        var cursor: Float = 0
+        for band in sorted {
+            if band.start - cursor > gap.end - gap.start { gap = (cursor, band.start) }
+            cursor = max(cursor, band.end)
+        }
+        if 1 - cursor > gap.end - gap.start { gap = (cursor, 1) }
+        let room = gap.end - gap.start
+        let width: Float = room > 0.02 ? min(0.1, room * 0.8) : 0.06
+        let center: Float = room > 0.02 ? (gap.start + gap.end) / 2 : 0.5
+        record(snapshot)
+        let band = Band(ornament: ornament, start: center - width / 2, end: center + width / 2).validated()
+        bands.append(band)
+        return band.id
+    }
+
+    func removeBand(_ id: UUID) {
+        guard bands.contains(where: { $0.id == id }) else { return }
+        record(snapshot)
+        bands.removeAll { $0.id == id }
+    }
+
+    /// 換紋樣、顏色、翻轉：點一下算一步
+    func updateBand(_ id: UUID, _ change: (inout Band) -> Void) {
+        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        var band = bands[i]
+        change(&band)
+        band = band.validated()
+        guard band != bands[i] else { return }
+        record(snapshot)
+        bands[i] = band
+    }
+
+    /// 上緣、下緣、疏密滑桿：拖一次算一步。下緣不能超過上緣（至少留一點寬度）
+    func setBandStart(_ id: UUID, _ value: Float) {
+        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        commitStrokeStart()
+        bands[i].start = min(max(value, 0), bands[i].end - Band.minWidth)
+    }
+
+    func setBandEnd(_ id: UUID, _ value: Float) {
+        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        commitStrokeStart()
+        bands[i].end = max(min(value, 1), bands[i].start + Band.minWidth)
+    }
+
+    func setBandDensity(_ id: UUID, _ value: Float) {
+        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        commitStrokeStart()
+        bands[i].density = min(max(value, -1), 1)
+    }
+
+    /// 一鍵套用一組紋飾（取代原本的）；整面花紋改成素面，紋飾才清楚
+    func applyBands(_ preset: [Band]) {
+        record(snapshot)
+        bands = preset.map { $0.validated() }
+        if pattern != .photo && !pattern.isTexture { pattern = .plain }
+    }
+
+    func clearBands() {
+        guard !bands.isEmpty else { return }
+        record(snapshot)
+        bands = []
+    }
+
     enum Preset: CaseIterable, Identifiable {
         case clay, cup, bowl, vase, goblet
 
@@ -925,6 +1050,8 @@ final class PotteryModel {
 
     /// 釉面上的花紋。貼圖由程式畫出，再乘上釉色
     enum Pattern: String, Codable, CaseIterable, Identifiable, Hashable {
+        /// 素面：只有釉色，沒有花紋（配分段紋飾用）
+        case plain
         case stripes, checker, dots, waves, bands, diagonal, diamonds, zigzag, scales, hearts, stars, flowers, key, rings, plaid, leaves, photo
         /// 內建紋理（CC0 照片材質，見 Resources/CREDITS.md）。本身就有顏色，不乘釉色；和照片一樣重複拼貼
         case iceCrackle, jadeCrackle, crackle, dryMud, deepBlue, blueAgate, redAgate, flambe, blackMarble, greenStone, starTerrazzo, speckled
@@ -958,6 +1085,7 @@ final class PotteryModel {
 
         var title: String {
             switch self {
+            case .plain: "素面"
             case .stripes: "條紋"
             case .checker: "方格"
             case .dots: "圓點"
@@ -1049,11 +1177,27 @@ struct VesselSpec: Equatable {
     var foot: FootSpec?
     /// 花紋的 u 往後挪多少（一圈是 1）：有壺嘴時把花紋中心轉到側面
     var patternShift: Float = 0
-    /// 高足的高度（公尺，沒有高足是 0）：壺身坐在高足上面。花紋的 v 從轉盤量到口沿，高足和壺身接得起來
+    /// 高足的高度（公尺，沒有高足是 0）：壺身坐在高足上面
     var stemHeight: Float = 0
+    /// 高足外壁沿著輪廓的長度（公尺）。花紋的 v 從杯腳沿著表面量到口沿，高足和壺身接得起來
+    var stemLength: Float = 0
 
     /// 整件的高度（高足＋壺身）
     var totalHeight: Float { stemHeight + height }
+
+    /// 壺身外壁從底到口沿著輪廓的長度（公尺）
+    var bodyLength: Float {
+        let dy = height / Float(max(radii.count - 1, 1))
+        var length: Float = 0
+        for i in radii.indices.dropFirst() {
+            let dr = radii[i] - radii[i - 1]
+            length += (dr * dr + dy * dy).squareRoot()
+        }
+        return length
+    }
+
+    /// 整件外表面從杯腳（或底部）量到口沿的長度
+    var surfaceLength: Float { stemLength + bodyLength }
 }
 
 /// 照片拼貼：繞一圈、從底到口各幾張（整數）。張數改變時，網格的 UV 要重算
@@ -1108,6 +1252,13 @@ struct CameraPose: Equatable {
 }
 
 extension UIColor {
+    /// 紅綠藍（0…1）
+    var rgb: SIMD3<Float> {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return [Float(r), Float(g), Float(b)]
+    }
+
     /// 乘上係數讓顏色變暗（係數 < 1）
     func shaded(by factor: CGFloat) -> UIColor {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

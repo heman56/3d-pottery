@@ -5,3 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cp Sources/*.swift swiftpm/PotteryMaster.swiftpm/
 echo "已同步 $(ls Sources/*.swift | wc -l | tr -d ' ') 個 .swift 檔到 swiftpm/PotteryMaster.swiftpm"
+# 分段紋飾的單位紋樣（tools/ornaments/make_ornaments.py 產生）也要一起放進 swiftpm 的 Resources
+mkdir -p swiftpm/PotteryMaster.swiftpm/Resources/Ornaments
+cp Resources/Ornaments/*.png swiftpm/PotteryMaster.swiftpm/Resources/Ornaments/
+echo "已同步 $(ls Resources/Ornaments/*.png | wc -l | tr -d ' ') 個紋樣圖檔"

@@ -67,6 +67,20 @@ final class PotteryScene {
     private var floorMaterial: any RealityKit.Material = PotteryMaterial.make(color: .darkGray, finish: .matte, wireframe: false, texture: nil)
     private var interiorMaterial: any RealityKit.Material = PotteryMaterial.make(color: .darkGray, finish: .matte, wireframe: false, texture: nil)
     private var material: any RealityKit.Material = PotteryMaterial.make(color: .brown, finish: .matte, wireframe: false, texture: nil)
+    /// 蓋子、把手、壺嘴的外面：整面花紋（不畫分段紋飾，紋飾是照壺身與高足的表面排的）。沒有紋飾時和 material 相同
+    private var partMaterial: any RealityKit.Material = PotteryMaterial.make(color: .brown, finish: .matte, wireframe: false, texture: nil)
+    /// 分段紋飾：目前的資料、畫好的貼圖；generation 用來丟掉過時的結果（拖滑桿時一直在改）
+    private var decoration: DecorationSpec?
+    private var decoratedTextures: DecoratedTextures?
+    private var decorationGeneration = 0
+    private var decorationBases: [PotteryModel.Pattern: CGImage] = [:]
+
+    private struct DecoratedTextures {
+        var color: TextureResource
+        var metallic: TextureResource? = nil
+        var roughness: TextureResource? = nil
+        var opacity: TextureResource? = nil
+    }
     /// 環境光（IBL）的來源：只有真機與 Mac 版會用到（Intel 模擬器的光照材質會當機）
     private let lightSource = Entity()
     private var textures: [PotteryModel.Pattern: TextureResource] = [:]
@@ -325,7 +339,7 @@ final class PotteryScene {
             return
         }
         let geometry = Self.makeHandleGeometry(handle, curve: curve, spec: spec)
-        handleEntity.model = Self.meshes(from: geometry, layers: 1, name: "handle")[0].map { ModelComponent(mesh: $0, materials: [material]) }
+        handleEntity.model = Self.meshes(from: geometry, layers: 1, name: "handle")[0].map { ModelComponent(mesh: $0, materials: [partMaterial]) }
         handleTop = geometry.positions.map(\.y).max() ?? 0
         setFocusHeight(focusHeight)
     }
@@ -478,13 +492,73 @@ final class PotteryScene {
     }
 
     func setFinish(_ finish: Finish) {
+        let glassChanged = (finish == .glass) != (self.finish == .glass)
         self.finish = finish
         refreshMaterials()
+        // 彩繪玻璃的不透明度貼圖畫在紋飾的貼圖裡：換成或換掉玻璃要重畫
+        if glassChanged && decoration != nil { renderDecoration() }
     }
 
     func setGlass(_ style: GlassStyle) {
         glass = style
         refreshMaterials()
+        if finish == .glass && decoration != nil { renderDecoration() }
+    }
+
+    // MARK: 分段紋飾
+
+    /// 換上分段紋飾（nil 就是沒有）。貼圖在背景畫，畫好才換上
+    func setDecoration(_ spec: DecorationSpec?) {
+        guard spec != decoration else { return }
+        decoration = spec
+        renderDecoration()
+    }
+
+    /// 整面花紋的圖（紋飾的底）。照片每次重做；程式畫的花紋與內建紋理留著再用
+    private func decorationBase(_ pattern: PotteryModel.Pattern) -> CGImage? {
+        if pattern == .plain { return nil }
+        if pattern == .photo { return photo.flatMap(Self.photoImage) }
+        if let cached = decorationBases[pattern] { return cached }
+        let image = Self.patternImage(pattern)
+        decorationBases[pattern] = image
+        return image
+    }
+
+    private func renderDecoration() {
+        decorationGeneration += 1
+        let generation = decorationGeneration
+        guard let spec = decoration else {
+            decoratedTextures = nil
+            refreshMaterials()
+            return
+        }
+        let usePhoto = spec.pattern == .photo && photo != nil
+        let tiled = usePhoto || spec.pattern.isTexture
+        let base = (spec.pattern == .photo && !usePhoto) ? nil : decorationBase(spec.pattern)
+        let glassOpacity: Float? = finish == .glass ? glass.opacity : nil
+        Task {
+            // 拖滑桿時會一直改：先等一下，沒有更新的要求才開始畫
+            try? await Task.sleep(for: .milliseconds(40))
+            guard generation == decorationGeneration else { return }
+            let images = await Task.detached(priority: .userInitiated) {
+                DecorationRenderer.render(spec, base: base, baseTiled: tiled, glassOpacity: glassOpacity)
+            }.value
+            guard generation == decorationGeneration, let images,
+                  let color = try? await TextureResource(image: images.color, withName: nil, options: .init(semantic: .color)) else { return }
+            var textures = DecoratedTextures(color: color)
+            if let image = images.metallic {
+                textures.metallic = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .raw))
+            }
+            if let image = images.roughness {
+                textures.roughness = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .raw))
+            }
+            if let image = images.opacity {
+                textures.opacity = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .raw))
+            }
+            guard generation == decorationGeneration else { return }
+            decoratedTextures = textures
+            refreshMaterials()
+        }
     }
 
     private static func maskKey(_ pattern: PotteryModel.Pattern, _ opacity: Float) -> String {
@@ -533,6 +607,7 @@ final class PotteryScene {
             photoTexture = nil
         }
         refreshMaterials()
+        if decoration?.pattern == .photo { renderDecoration() }
     }
 
     /// 照片整張當作一塊「拼磚」。先重畫一次，把照片的方向（EXIF）轉正；縮到最長邊 1024 以內。
@@ -583,6 +658,14 @@ final class PotteryScene {
         material = PotteryMaterial.make(color: color, finish: finish, wireframe: wireframe, texture: texture,
                                           normalMap: ridges && !wireframe ? ridgeNormalMap : nil, heat: heat,
                                           glass: glass, opacityMask: mask)
+        partMaterial = material
+        if let decorated = decoratedTextures, decoration != nil, !wireframe {
+            // 壺身與高足：紋飾的貼圖本身就有顏色（釉色已經畫進去），色調用白色
+            material = PotteryMaterial.make(color: .white, finish: finish, wireframe: false, texture: decorated.color,
+                                            normalMap: ridges ? ridgeNormalMap : nil, heat: heat, glass: glass,
+                                            opacityMask: isGlass && heat == 0 ? decorated.opacity : nil,
+                                            metallicMap: decorated.metallic, roughnessMap: decorated.roughness)
+        }
         if isGlass {
             // 玻璃：內壁和內底也是同一種玻璃（不畫花紋），才看得穿整件器物
             let glassColor = ownColors ? UIColor.white : glaze.color
@@ -609,11 +692,11 @@ final class PotteryScene {
         potInner.model?.materials = [interiorMaterial]
         potFloor.model?.materials = [floorMaterial]
         // 蓋子和壺身是成套的：外面同釉色、花紋、質感，底下和壺的內側一樣
-        lidOuter.model?.materials = [material]
+        lidOuter.model?.materials = [partMaterial]
         lidUnder.model?.materials = [interiorMaterial]
-        handleEntity.model?.materials = [material]
+        handleEntity.model?.materials = [partMaterial]
         stemEntity.model?.materials = [material]
-        spoutOuter.model?.materials = [material]
+        spoutOuter.model?.materials = [partMaterial]
         spoutInner.model?.materials = [interiorMaterial]
         spoutDark.model?.materials = [darkMaterial]
     }
@@ -865,9 +948,10 @@ final class PotteryScene {
 
         func uv(_ column: Int, _ layer: Int) -> SIMD2<Float> {
             guard let tiles = spec.tiles else {
-                // v 從轉盤量到口沿：有高足時，壺身從高足的頂端開始（沒有高足時就是 layer / (layers - 1)）
-                let y = spec.stemHeight + Float(layer) / Float(layers - 1) * height
-                return [columns[column].patternU + spec.patternShift, y / max(spec.totalHeight, 1e-6)]
+                // v 從杯腳（或底部）沿著表面量到口沿：斜的地方（像外撇的杯腳）花紋才不會被拉長；
+                // 有高足時，壺身接在高足的後面
+                let arc = spec.stemLength + profileLength[layer]
+                return [columns[column].patternU + spec.patternShift, arc / max(spec.stemLength + totalLength, 1e-6)]
             }
             // 整數拼貼：u 繞一圈剛好 around 張（t 在接縫是 0 與 1，所以頭尾剛好接上），
             // v 從底到口剛好 up 張。v 往上增加：RealityKit 的 v = 0 在貼圖下緣
@@ -1158,9 +1242,9 @@ final class PotteryScene {
             ink.setStroke()
             let cell: CGFloat = 64   // 16 × 8 格，橫向剛好接得起來
             switch pattern {
-            case .photo, .iceCrackle, .jadeCrackle, .crackle, .dryMud, .deepBlue, .blueAgate, .redAgate,
+            case .plain, .photo, .iceCrackle, .jadeCrackle, .crackle, .dryMud, .deepBlue, .blueAgate, .redAgate,
                  .flambe, .blackMarble, .greenStone, .starTerrazzo, .speckled:
-                break   // 照片和內建紋理不是畫出來的
+                break   // 素面沒有花紋；照片和內建紋理不是畫出來的
             case .stripes:
                 drawStripes(context, width: width, height: height, cell: cell, ink: ink)
             case .checker:

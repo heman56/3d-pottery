@@ -35,6 +35,10 @@ struct ContentView: View {
     @State private var lastAutosave: PotteryModel.Mark?
     @State private var patternScroll: PotteryModel.Pattern?
     @State private var textureScroll: PotteryModel.Pattern?
+    @State private var ornamentScroll: Ornament?
+    /// 分段紋飾：選到哪一段；花紋頁是「整面花紋」還是「分段紋飾」
+    @State private var selectedBand: UUID?
+    @AppStorage("patternPage") private var patternPageName = PatternPage.allOver.rawValue
     @State private var viewHeight: CGFloat = 0
     @State private var headerFrame = CGRect.zero
     @State private var controlsFrame = CGRect.zero
@@ -79,6 +83,7 @@ struct ContentView: View {
             scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
             scene.setSpout(model.spout, curve: model.spoutCurve, spec: model.spec, holes: model.finish != .glass)
             scene.setStem(model.stemCurve, spec: model.spec)
+            scene.setDecoration(model.decoration)
             scene.setFocusHeight(model.height, immediately: true)
             await scene.loadTextures()
             await scene.prepareRidgeSeed(model.nextRidgeSeed)
@@ -156,6 +161,7 @@ struct ContentView: View {
             .onChange(of: model.glaze) { scene.setGlaze(model.glaze) }
             .onChange(of: model.finish) { scene.setFinish(model.finish) }
             .onChange(of: model.glass) { scene.setGlass(model.glass) }
+            .onChange(of: model.decoration) { scene.setDecoration(model.decoration) }
     }
 
     private func withRidgeObservers<V: View>(_ view: V) -> some View {
@@ -341,6 +347,7 @@ struct ContentView: View {
                                             finish: model.finish, glass: model.glass, lid: model.lid,
                                             handle: model.handle, handleCurve: model.handleCurve,
                                             spout: model.spout, spoutCurve: model.spoutCurve, stemCurve: model.stemCurve,
+                                            decoration: model.decoration,
                                             ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
@@ -820,13 +827,16 @@ struct ContentView: View {
             partsSection
         case .pattern:
             VStack(spacing: 10) {
-                patternPicker
-                if model.pattern == .photo {
-                    photoControls
+                Picker("花紋", selection: patternPageBinding) {
+                    ForEach(PatternPage.allCases) { page in
+                        Text(page == .bands && !model.bands.isEmpty ? page.title + " ✓" : page.title).tag(page)
+                    }
                 }
-                texturePicker
-                if model.pattern.isTexture {
-                    tileControls
+                .pickerStyle(.segmented)
+                if patternPage == .bands {
+                    bandSection
+                } else {
+                    allOverSection
                 }
             }
         case .finish:
@@ -837,6 +847,26 @@ struct ContentView: View {
             }
         case nil:
             EmptyView()
+        }
+    }
+
+    private var patternPage: PatternPage { PatternPage(rawValue: patternPageName) ?? .allOver }
+
+    private var patternPageBinding: Binding<PatternPage> {
+        Binding<PatternPage>(get: { patternPage }, set: { patternPageName = $0.rawValue })
+    }
+
+    /// 整面花紋：程式畫的花紋（含素面、照片）與內建紋理；有分段紋飾時，它是紋飾底下的底
+    private var allOverSection: some View {
+        VStack(spacing: 10) {
+            patternPicker
+            if model.pattern == .photo {
+                photoControls
+            }
+            texturePicker
+            if model.pattern.isTexture {
+                tileControls
+            }
         }
     }
 
@@ -1083,6 +1113,162 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 分段紋飾
+
+    /// 選到的那一段（退回之後可能不見了）
+    private var selectedBandValue: Band? {
+        guard let id = selectedBand else { return nil }
+        return model.bands.first { $0.id == id }
+    }
+
+    /// 分段紋飾：上面一排是每一段（口沿的在左邊），加一段、套用一組；選到一段時，下面改它的紋樣、顏色、位置
+    private var bandSection: some View {
+        VStack(spacing: 8) {
+            bandListRow
+            if let band = selectedBandValue {
+                bandEditor(band)
+            } else {
+                Text(model.bands.isEmpty ? "按「＋」加一段紋飾，或從「套用」選一組" : "點上面的一段來修改")
+                    .font(.system(.subheadline, design: .rounded))
+                    .foregroundStyle(Self.brown)
+            }
+        }
+    }
+
+    private var bandListRow: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    // 由上（口沿）往下（足部）排，和陶器上看到的順序一樣
+                    ForEach(model.bands.sorted { $0.end > $1.end }) { band in
+                        BandChip(band: band, isSelected: band.id == selectedBand) {
+                            selectedBand = band.id == selectedBand ? nil : band.id
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            CapsuleButton(title: "", symbol: "plus", isEnabled: model.bands.count < Band.maxCount) {
+                selectedBand = model.addBand()
+            }
+            .fixedSize()
+            .accessibilityLabel("加一段紋飾")
+            Menu {
+                Button("青花瓷：足部蓮瓣、肩部如意、口沿回紋") {
+                    model.applyBands(Band.blueAndWhite)
+                    selectedBand = nil
+                }
+                Button("琺瑯彩：描金、纏枝花、蕉葉") {
+                    model.applyBands(Band.enamel)
+                    selectedBand = nil
+                }
+                if !model.bands.isEmpty {
+                    Divider()
+                    Button("全部清除", role: .destructive) {
+                        model.clearBands()
+                        selectedBand = nil
+                    }
+                }
+            } label: {
+                Label("套用", systemImage: "wand.and.stars")
+                    .font(.system(.subheadline, design: .rounded, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(Capsule().fill(potteryAccent))
+            }
+            .fixedSize()
+        }
+    }
+
+    private func bandEditor(_ band: Band) -> some View {
+        let id = band.id
+        return VStack(spacing: 8) {
+            ornamentStrip(band)
+            inkRow(band)
+            HStack(spacing: 12) {
+                bandSlider("上緣", value: band.end) { model.setBandEnd(id, $0) }
+                bandSlider("下緣", value: band.start) { model.setBandStart(id, $0) }
+            }
+            HStack(spacing: 8) {
+                CapsuleButton(title: "翻轉", symbol: "arrow.up.arrow.down", isOn: band.flipped) {
+                    model.updateBand(id) { $0.flipped.toggle() }
+                }
+                .fixedSize()
+                knobSlider("疏密", value: (band.density + 1) / 2) { model.setBandDensity(id, $0 * 2 - 1) }
+                CapsuleButton(title: "刪除", symbol: "trash") {
+                    model.removeBand(id)
+                    selectedBand = nil
+                }
+                .fixedSize()
+            }
+        }
+    }
+
+    /// 紋樣選單：二方連續在前、線條在後。和花紋選單一樣兩端有箭頭，一次翻 4 個
+    private func ornamentStrip(_ band: Band) -> some View {
+        let all = Ornament.allCases
+        func page(_ delta: Int) {
+            let current = all.firstIndex(of: ornamentScroll ?? all[0]) ?? 0
+            withAnimation { ornamentScroll = all[min(max(current + delta, 0), all.count - 1)] }
+        }
+        return HStack(spacing: 4) {
+            Button { page(-4) } label: {
+                Image(systemName: "chevron.left").font(.system(size: 16, weight: .bold)).frame(width: 28, height: 48)
+            }
+            .accessibilityLabel("上一頁紋樣")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(all) { ornament in
+                        OrnamentCell(ornament: ornament, isSelected: band.ornament == ornament) {
+                            model.updateBand(band.id) { $0.ornament = ornament }
+                        }
+                        .id(ornament)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 2)
+                .padding(.vertical, 3)
+            }
+            .scrollPosition(id: $ornamentScroll, anchor: .leading)
+            Button { page(4) } label: {
+                Image(systemName: "chevron.right").font(.system(size: 16, weight: .bold)).frame(width: 28, height: 48)
+            }
+            .accessibilityLabel("下一頁紋樣")
+        }
+        .foregroundStyle(Self.brown)
+    }
+
+    /// 顏色：一排圓鈕，後面寫出選到的顏色名稱
+    private func inkRow(_ band: Band) -> some View {
+        HStack(spacing: 6) {
+            ForEach(InkColor.allCases) { ink in
+                InkButton(ink: ink, glaze: model.glaze.color, isSelected: band.ink == ink) {
+                    model.updateBand(band.id) { $0.ink = ink }
+                }
+            }
+            Text(band.ink.title)
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .foregroundStyle(Self.brown)
+                .fixedSize()
+        }
+    }
+
+    /// 位置滑桿：0% 是杯腳（或底部），100% 是口沿
+    private func bandSlider(_ title: String, value: Float, set: @escaping (Float) -> Void) -> some View {
+        HStack(spacing: 6) {
+            Text("\(title) \(Int((value * 100).rounded()))%")
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(Self.brown)
+                .frame(width: 78, alignment: .leading)
+            Slider(value: Binding(get: { value }, set: { set($0) }), in: 0...1) { (editing: Bool) in
+                if editing { model.beginStroke() } else { model.endStroke() }
+            }
+            .tint(Self.brown)
+        }
+    }
+
     // MARK: 高足
 
     private var stemKindBinding: Binding<Stem.Kind> {
@@ -1300,6 +1486,102 @@ private enum MenuSection: String, CaseIterable, Identifiable {
         case .pattern: "paintpalette"
         case .finish: "sparkles"
         }
+    }
+}
+
+/// 花紋頁的兩種：整面花紋、分段紋飾
+private enum PatternPage: String, CaseIterable, Identifiable {
+    case allOver, bands
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .allOver: "整面花紋"
+        case .bands: "分段紋飾"
+        }
+    }
+}
+
+/// 分段紋飾的一段：小圖加名字，選到的是橘色
+private struct BandChip: View {
+    let band: Band
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color(band.ink.color(glaze: .gray)))
+                    .frame(width: 12, height: 12)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                Text(band.ornament.title)
+                    .font(.system(.subheadline, design: .rounded, weight: .bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .background(Capsule().fill(isSelected ? Color.orange : potteryAccent))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 紋樣選單的一格：小圖加名字
+private struct OrnamentCell: View {
+    let ornament: Ornament
+    let isSelected: Bool
+    let action: () -> Void
+
+    private static let brown = Color(red: 0.45, green: 0.25, blue: 0.12)
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Group {
+                    if let thumb = DecorationRenderer.thumbnail(ornament) {
+                        Image(uiImage: thumb).resizable().interpolation(.medium)
+                    } else {
+                        Color.white
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(isSelected ? Self.brown : Color.gray.opacity(0.4), lineWidth: isSelected ? 3 : 1))
+                Text(ornament.title)
+                    .font(.system(size: 12, weight: isSelected ? .bold : .regular, design: .rounded))
+                    .foregroundStyle(isSelected ? Self.brown : Color.secondary)
+                    .fixedSize()
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(ornament.title)
+    }
+}
+
+/// 紋飾顏色的圓鈕：描金畫成漸層，看得出是金屬
+private struct InkButton: View {
+    let ink: InkColor
+    let glaze: UIColor
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(ink.isMetal
+                      ? AnyShapeStyle(LinearGradient(colors: [Color(red: 1, green: 0.9, blue: 0.55), Color(ink.color(glaze: glaze)),
+                                                              Color(red: 0.55, green: 0.4, blue: 0.12)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                      : AnyShapeStyle(Color(ink.color(glaze: glaze))))
+                .frame(width: 30, height: 30)
+                .overlay(Circle().stroke(Color.white, lineWidth: isSelected ? 4 : 0))
+                .shadow(radius: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(ink.title)
     }
 }
 
