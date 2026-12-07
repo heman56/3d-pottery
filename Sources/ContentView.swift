@@ -25,7 +25,7 @@ struct ContentView: View {
     @State private var fileMessage: String?
     @Environment(\.scenePhase) private var scenePhase
     /// 有未存檔的改動時，開啟或新作品之前先問
-    private enum PendingAction { case open, new }
+    private enum PendingAction { case open, new, example(PotteryExample) }
     @State private var pendingAction: PendingAction?
     @State private var askUnsaved = false
     /// 先存檔、存好再做的動作
@@ -260,6 +260,8 @@ struct ContentView: View {
 
     private var exportFilename: String {
         if model.fileURL != nil, let name = model.fileName { return name }
+        // 從範例開始做的：預設檔名用範例的名字加日期
+        if let name = model.fileName { return name + " " + Date.now.formatted(.iso8601.year().month().day()) }
         return Self.defaultName
     }
 
@@ -338,6 +340,15 @@ struct ContentView: View {
         Menu {
             Button("新作品", systemImage: "plus") { request(.new) }
             Button("開啟作品…", systemImage: "folder") { request(.open) }
+            Menu("經典範例", systemImage: "books.vertical") {
+                ForEach(PotteryExample.Category.allCases) { category in
+                    Section(category.title) {
+                        ForEach(category.examples) { example in
+                            Button(example.title) { request(.example(example)) }
+                        }
+                    }
+                }
+            }
             Divider()
             Button("儲存", systemImage: "square.and.arrow.down") { save() }
             Button("另存新檔…", systemImage: "square.and.arrow.down.on.square") { saveAs() }
@@ -385,6 +396,15 @@ struct ContentView: View {
             model.startNew()
             Autosave.remove()
             lastAutosave = nil
+        case .example(let example):
+            do {
+                // 範例沒有檔案位置：存檔時會問要存在哪裡，不會蓋到 App 內建的檔案
+                model.load(try example.document(), name: example.title)
+                Autosave.remove()
+                lastAutosave = nil
+            } catch {
+                fileMessage = "範例開啟失敗：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -1394,12 +1414,16 @@ struct ContentView: View {
     }
 
     private var glazeRow: some View {
-        HStack(spacing: 12) {
-            ForEach(PotteryModel.Glaze.allCases) { glaze in
-                GlazeButton(glaze: glaze, isSelected: model.glaze == glaze) {
-                    model.setGlaze(glaze)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(PotteryModel.Glaze.allCases) { glaze in
+                    GlazeButton(glaze: glaze, isSelected: model.glaze == glaze) {
+                        model.setGlaze(glaze)
+                    }
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
         }
     }
 
@@ -1715,7 +1739,7 @@ private struct GlazeButton: View {
                 .overlay(Circle().stroke(Color.white, lineWidth: isSelected ? 5 : 0))
                 .shadow(radius: 3)
         }
-        .accessibilityLabel("釉色")
+        .accessibilityLabel("釉色：\(glaze.title)")
     }
 }
 

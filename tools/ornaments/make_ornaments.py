@@ -235,6 +235,77 @@ def flower_scroll():
     return t
 
 
+def petal(t, base, angle, length, width, outline=2.2):
+    """一片尖頭的花瓣：先塗滿，再描一圈空白的邊（疊在後面的花瓣上，看得出一瓣一瓣）"""
+    ca, sa = math.cos(angle), math.sin(angle)
+    def p(a, b):
+        return (base[0] + a * ca - b * sa, base[1] + a * sa + b * ca)
+    pts = path((p(0, 0), p(length * 0.15, width * 1.1), p(length * 0.75, width * 0.9), p(length, 0)),
+               (p(length, 0), p(length * 0.75, -width * 0.9), p(length * 0.15, -width * 1.1), p(0, 0)))
+    t.polygon(pts)
+    t.line(pts, outline, ink=0, caps=False)
+
+
+def lotus_flower(t, c, r):
+    """一朵正面略側的蓮花（明代纏枝蓮的畫法）：花瓣一層層往上張開，中間蓮蓬，底下兩片捲起的萼"""
+    cx, cy = c
+    base = (cx, cy + r * 0.25)
+    # 後層：五片長花瓣扇形張開
+    for deg in (-160, -125, -90, -55, -20):
+        petal(t, base, math.radians(deg), r * 1.3, r * 0.36, outline=1.8)
+    # 前層：四片短一點的，插在後層之間
+    for deg in (-142, -107, -73, -38):
+        petal(t, base, math.radians(deg), r * 1.0, r * 0.33, outline=1.8)
+    # 蓮蓬：塗滿的半圓，空白描邊，上面幾顆空白的蓮子
+    pod = [(cx + r * 0.45 * math.cos(math.pi + math.pi * k / 30), cy + r * 0.2 + r * 0.32 * math.sin(math.pi + math.pi * k / 30))
+           for k in range(31)]
+    t.polygon(pod)
+    t.line(pod + [pod[0]], 2.2, ink=0, caps=False)
+    for dx in (-0.2, 0.0, 0.2):
+        t.disc((cx + r * dx, cy + r * 0.08), r * 0.06, ink=0)
+    # 萼：底下左右兩片往外捲
+    for sgn in (-1, 1):
+        t.polygon(path(((cx, cy + r * 0.55), (cx + sgn * r * 0.5, cy + r * 0.85), (cx + sgn * r * 1.15, cy + r * 0.8),
+                        (cx + sgn * r * 1.3, cy + r * 0.4)),
+                       ((cx + sgn * r * 1.3, cy + r * 0.4), (cx + sgn * r * 1.0, cy + r * 0.58),
+                        (cx + sgn * r * 0.5, cy + r * 0.55), (cx, cy + r * 0.3))))
+        t.line(spiral((cx + sgn * r * 1.22, cy + r * 0.28), r * 0.12, r * 0.03, math.pi / 2, -0.8 * sgn), 2.2)
+
+
+def lobed_leaf(t, base, angle, length, width):
+    """有缺刻的葉子（纏枝蓮的葉子像葫蘆葉）：一片大葉加兩片小葉"""
+    leaf(t, base, angle, length, width)
+    for da, k in ((0.55, 0.55), (-0.55, 0.55)):
+        a = angle + da
+        mid = (base[0] + length * 0.35 * math.cos(angle), base[1] + length * 0.35 * math.sin(angle))
+        leaf(t, mid, a, length * k, width * 0.6)
+
+
+def lotus_scroll():
+    """纏枝蓮（主題紋）：一條粗藤在底下起伏，托起一朵大蓮花，左右捲出藤蔓與葉子，填滿整個面"""
+    t = Tile(110)
+    w = t.w
+    # 主藤：從左緣到右緣，在花的下面彎下去（左右兩端同高、同方向，接得起來）
+    t.line(path(((0, 76), (16, 76), (26, 92), (50, 92)), ((50, 92), (76, 92), (92, 76), (w, 76))), 4.8, caps=False)
+    # 花梗
+    t.line(path(((46, 92), (47, 84), (49, 78), (50, 72))), 3.6)
+    lotus_flower(t, (50, 48), 26)
+    # 右邊：一根藤從主藤長出，往上繞過花的右上方，捲成渦
+    t.line(path(((92, 78), (106, 64), (106, 28), (92, 14)), ((92, 14), (84, 7), (74, 9), (75, 17))), 3.4)
+    t.line(spiral((80, 17), 5, 1.5, math.pi, -0.9), 2.8)
+    lobed_leaf(t, (104, 48), math.radians(-155), 22, 7)
+    leaf(t, (98, 22), math.radians(-25), 18, 5.5)
+    # 左邊：一根藤從主藤往左上長，捲成渦，旁邊幾片葉子
+    t.line(path(((18, 80), (8, 70), (6, 40), (16, 22)), ((16, 22), (22, 12), (32, 10), (32, 18))), 3.2)
+    t.line(spiral((27, 18), 5, 1.5, 0, 0.9), 2.6)
+    lobed_leaf(t, (6, 56), math.radians(-35), 20, 6)
+    leaf(t, (10, 32), math.radians(-150), 14, 4.5)
+    # 底下的小葉
+    leaf(t, (30, 87), math.radians(205), 16, 5)
+    leaf(t, (70, 89), math.radians(-5), 15, 4.5)
+    leaf(t, (62, 92), math.radians(30), 10, 3.5)
+    return t
+
 def sea_waves():
     """海水（青海波）：一層層的同心半圓，像魚鱗一樣疊起來"""
     t = Tile(80)
@@ -383,7 +454,7 @@ def line_zigzag():
 
 ORNAMENTS = [
     ("key-fret", key_fret), ("ruyi", ruyi), ("lotus", lotus_panels), ("banana-leaf", banana_leaves),
-    ("scroll-vine", scroll_vine), ("flower-scroll", flower_scroll), ("sea-waves", sea_waves), ("coins", coins),
+    ("scroll-vine", scroll_vine), ("flower-scroll", flower_scroll), ("lotus-scroll", lotus_scroll), ("sea-waves", sea_waves), ("coins", coins),
     ("beads", beads), ("triangles", triangles), ("swags", swags), ("clouds", clouds), ("lozenges", lozenges),
     ("rope", rope),
     ("line-single", line_single), ("line-double", line_double), ("line-thick-thin", line_thick_thin),

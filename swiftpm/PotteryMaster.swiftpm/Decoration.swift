@@ -8,7 +8,7 @@ import UIKit
 /// 分段紋飾的紋樣：二方連續（一個單位紋樣左右一直重複）與線條。
 /// 單位紋樣是 Resources/Ornaments 裡的灰階 PNG（白色是圖案），由 tools/ornaments/make_ornaments.py 畫出來
 enum Ornament: String, Codable, CaseIterable, Identifiable {
-    case keyFret, ruyi, lotus, bananaLeaf, scrollVine, flowerScroll, seaWaves, coins, beads, triangles, swags, clouds, lozenges, rope
+    case keyFret, ruyi, lotus, bananaLeaf, scrollVine, flowerScroll, lotusScroll, seaWaves, coins, beads, triangles, swags, clouds, lozenges, rope
     case lineSingle, lineDouble, lineThickThin, lineTriple, lineDots, lineDashes, lineWave, lineZigzag
 
     var id: Self { self }
@@ -21,6 +21,7 @@ enum Ornament: String, Codable, CaseIterable, Identifiable {
         case .bananaLeaf: "蕉葉"
         case .scrollVine: "卷草"
         case .flowerScroll: "纏枝花"
+        case .lotusScroll: "纏枝蓮"
         case .seaWaves: "海水"
         case .coins: "錢紋"
         case .beads: "聯珠"
@@ -49,6 +50,7 @@ enum Ornament: String, Codable, CaseIterable, Identifiable {
         case .bananaLeaf: "ornament-banana-leaf"
         case .scrollVine: "ornament-scroll-vine"
         case .flowerScroll: "ornament-flower-scroll"
+        case .lotusScroll: "ornament-lotus-scroll"
         case .seaWaves: "ornament-sea-waves"
         case .coins: "ornament-coins"
         case .beads: "ornament-beads"
@@ -77,6 +79,7 @@ enum Ornament: String, Codable, CaseIterable, Identifiable {
         case .bananaLeaf: 0.6
         case .scrollVine: 1.4
         case .flowerScroll: 1.5
+        case .lotusScroll: 1.1
         case .seaWaves, .coins, .lozenges, .lineZigzag: 0.8
         case .triangles: 0.9
         case .rope: 0.4

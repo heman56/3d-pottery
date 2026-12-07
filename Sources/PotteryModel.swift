@@ -9,7 +9,7 @@ final class PotteryModel {
     static let sliceCount = 48
     /// 預設的高度（公尺）。用曲線塑形時，拉最頂的錨點可以在 minHeight 到 maxHeight 之間改變高度
     static let defaultHeight: Float = 0.3
-    static let minHeight: Float = 0.08
+    static let minHeight: Float = 0.04
     static let maxHeight: Float = 0.45
     static let minRadius: Float = 0.01
     static let maxRadius: Float = 0.28
@@ -513,7 +513,7 @@ final class PotteryModel {
     }
 
     func zoom(to distance: Float) {
-        camera.distance = min(max(distance, 0.45), 2.0)
+        camera.distance = min(max(distance, 0.3), 2.0)
     }
 
     func setView(_ preset: CameraPose.Preset) {
@@ -1146,8 +1146,26 @@ final class PotteryModel {
 
     enum Glaze: String, Codable, CaseIterable, Identifiable {
         case clay, red, blue, green, yellow, white
+        /// 傳統色釉：瓷白（青花、釉裡紅的底）、青瓷、豇豆紅、霽紅、黑釉
+        case porcelain, celadon, peachBloom, jihong, black
 
         var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .clay: "陶土"
+            case .red: "紅"
+            case .blue: "藍"
+            case .green: "綠"
+            case .yellow: "黃"
+            case .white: "白"
+            case .porcelain: "瓷白"
+            case .celadon: "青瓷"
+            case .peachBloom: "豇豆紅"
+            case .jihong: "霽紅"
+            case .black: "黑釉"
+            }
+        }
 
         var color: UIColor {
             switch self {
@@ -1157,7 +1175,14 @@ final class PotteryModel {
             case .green: UIColor(red: 0.25, green: 0.65, blue: 0.40, alpha: 1)
             case .yellow: UIColor(red: 0.96, green: 0.78, blue: 0.20, alpha: 1)
             case .white: UIColor(red: 0.95, green: 0.93, blue: 0.88, alpha: 1)
+            case .porcelain: UIColor(red: 0.92, green: 0.94, blue: 0.94, alpha: 1)
+            case .celadon: UIColor(red: 0.56, green: 0.71, blue: 0.59, alpha: 1)
+            case .peachBloom: UIColor(red: 0.80, green: 0.50, blue: 0.48, alpha: 1)
+            case .jihong: UIColor(red: 0.58, green: 0.10, blue: 0.11, alpha: 1)
+            case .black: UIColor(red: 0.09, green: 0.075, blue: 0.065, alpha: 1)
             }
+        }
+    }
         }
     }
 }

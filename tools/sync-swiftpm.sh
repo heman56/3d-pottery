@@ -9,3 +9,7 @@ echo "已同步 $(ls Sources/*.swift | wc -l | tr -d ' ') 個 .swift 檔到 swif
 mkdir -p swiftpm/PotteryMaster.swiftpm/Resources/Ornaments
 cp Resources/Ornaments/*.png swiftpm/PotteryMaster.swiftpm/Resources/Ornaments/
 echo "已同步 $(ls Resources/Ornaments/*.png | wc -l | tr -d ' ') 個紋樣圖檔"
+# 內建的經典範例（tools/examples/make_examples.py 產生）
+mkdir -p swiftpm/PotteryMaster.swiftpm/Resources/Examples
+cp Resources/Examples/*.pottery swiftpm/PotteryMaster.swiftpm/Resources/Examples/
+echo "已同步 $(ls Resources/Examples/*.pottery | wc -l | tr -d ' ') 個範例"
