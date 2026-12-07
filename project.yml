@@ -23,6 +23,8 @@ targets:
         CFBundleDisplayName: 製陶大師
         CFBundleDevelopmentRegion: zh-Hant
         CFBundleLocalizations: [zh-Hant]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.hemanlu.pottery

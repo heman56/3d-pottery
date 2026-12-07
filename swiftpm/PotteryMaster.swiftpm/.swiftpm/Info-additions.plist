@@ -6,6 +6,11 @@
   <array><string>zh-Hant</string></array>
   <key>CFBundleDevelopmentRegion</key>
   <string>zh-Hant</string>
+  <!-- 「我的作品」（App 的文件夾）在「檔案」App 裡看得到，也可以直接在原處開啟 -->
+  <key>UIFileSharingEnabled</key>
+  <true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key>
+  <true/>
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>

@@ -7,6 +7,9 @@
 
     python3 tools/examples/make_examples.py              # 寫出 .pottery
     python3 tools/examples/make_examples.py preview.png  # 另外畫一張同比例尺的預覽圖
+
+在 App 裡手動調整過、直接放回 Resources/Examples 的範例，把 key 加進 TUNED，
+這支程式就不會再覆蓋它（預覽圖仍然會畫，用的是這裡的數字，可能和調整後的不同）。
 """
 import json
 import math
@@ -16,6 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "Resources" / "Examples"
 ORNAMENTS = ROOT / "Resources" / "Ornaments"
+
+# 手動調整過的範例（key），不覆蓋
+TUNED: set[str] = set()
 
 SLICES = 48
 MIN_R, MAX_R = 0.01, 0.28
@@ -461,8 +467,11 @@ def main():
     for ex in EXAMPLES:
         doc, geo = build(ex)
         path = OUT / f"example-{ex['key']}.pottery"
-        path.write_text(json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
         built.append((ex, doc, geo))
+        if ex["key"] in TUNED:
+            print(f"{path.name}: 手動調整過，不覆蓋")
+            continue
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
         print(f"{path.name}: 高 {(geo['height'] + geo['stem_h'] + geo['seat']) * 100:.1f} cm，"
               f"最寬 {max(geo['rs']) * 200:.1f} cm，杯壁 {ex['wall']} mm")
     if len(sys.argv) > 1:

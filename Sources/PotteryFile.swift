@@ -98,6 +98,33 @@ struct PotteryFile: FileDocument {
     }
 }
 
+/// 「我的作品」：App 自己的文件夾（在「檔案」App 的「我的 iPad › 製陶大師」裡看得到）。
+/// 打開經典範例時複製一份到這裡，之後按「儲存」就直接存回這個檔案
+enum Workspace {
+    static var folder: URL? {
+        try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    }
+
+    /// 這個名字的作品檔（不管存不存在）
+    static func url(named name: String) -> URL? {
+        folder?.appendingPathComponent(name + ".pottery")
+    }
+
+    static func exists(named name: String) -> Bool {
+        guard let url = url(named: name) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// 還沒用過的名字：「玉壺春瓶」已經有了就用「玉壺春瓶 2」「玉壺春瓶 3」……
+    static func freshURL(named name: String) -> URL? {
+        guard exists(named: name) else { return url(named: name) }
+        for n in 2...999 where !exists(named: "\(name) \(n)") {
+            return url(named: "\(name) \(n)")
+        }
+        return nil
+    }
+}
+
 /// 自動暫存：App 進背景或隔一段時間，把還沒存的作品寫進 App 自己的資料夾，下次開啟時問要不要接續
 enum Autosave {
     struct Record: Codable {

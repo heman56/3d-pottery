@@ -1310,8 +1310,6 @@ final class PotteryModel {
             }
         }
     }
-        }
-    }
 }
 
 /// 擠出一件陶器所需的資料（相同就不用重建）

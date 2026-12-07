@@ -30,6 +30,8 @@ struct ContentView: View {
     @State private var askUnsaved = false
     /// 先存檔、存好再做的動作
     @State private var afterSave: PendingAction?
+    /// 打開的範例在「我的作品」裡已經有一份：問要打開改過的，還是重新複製原版
+    @State private var existingCopy: PotteryExample?
     /// 上次沒存的作品（自動暫存）；有值時問使用者要不要接續
     @State private var restoreRecord: Autosave.Record?
     @State private var lastAutosave: PotteryModel.Mark?
@@ -306,6 +308,8 @@ struct ContentView: View {
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pottery]) { (result: Result<URL, Error>) in
                 openPottery(result)
             }
+            // 開啟、存檔的視窗一打開就在「我的作品」
+            .fileDialogDefaultDirectory(Workspace.folder)
     }
 
     private func withMessageDialogs<V: View>(_ view: V) -> some View {
@@ -321,6 +325,21 @@ struct ContentView: View {
                 Button("取消", role: .cancel) { pendingAction = nil }
             } message: {
                 Text("要先存起來嗎？")
+            }
+            .confirmationDialog(existingCopyTitle, isPresented: existingCopyBinding, titleVisibility: .visible) {
+                if let example = existingCopy {
+                    Button("打開我改過的") {
+                        existingCopy = nil
+                        if let url = Workspace.url(named: example.title) { openFile(url) }
+                    }
+                    Button("重新複製一份原版") {
+                        existingCopy = nil
+                        openExample(example)
+                    }
+                }
+                Button("取消", role: .cancel) { existingCopy = nil }
+            } message: {
+                Text("經典範例打開時會複製一份到「我的作品」，按「儲存」就存在那一份，不會改到內建的範例。")
             }
             .alert("上次的作品還沒存檔", isPresented: restoreBinding) {
                 Button("接續") {
@@ -381,7 +400,7 @@ struct ContentView: View {
                 }
                 exportFile = PotteryFile(data: data)
                 exportType = .glb
-                showExporter = true
+                presentExporter()
             }
         } label: {
             Image(systemName: "line.3.horizontal")
@@ -412,14 +431,45 @@ struct ContentView: View {
             Autosave.remove()
             lastAutosave = nil
         case .example(let example):
-            do {
-                // 範例沒有檔案位置：存檔時會問要存在哪裡，不會蓋到 App 內建的檔案
-                model.load(try example.document(), name: example.title)
-                Autosave.remove()
-                lastAutosave = nil
-            } catch {
-                fileMessage = "範例開啟失敗：\(error.localizedDescription)"
+            if Workspace.exists(named: example.title) {
+                // 上一個對話框還在關，等它關好再問
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    existingCopy = example
+                }
+            } else {
+                openExample(example)
             }
+        }
+    }
+
+    private var existingCopyTitle: String {
+        "「我的作品」裡已經有「\(existingCopy?.title ?? "")」"
+    }
+
+    private var existingCopyBinding: Binding<Bool> {
+        Binding<Bool>(get: { existingCopy != nil }, set: { if !$0 { existingCopy = nil } })
+    }
+
+    /// 打開經典範例，並複製一份到「我的作品」（名字重複就加編號）。之後按「儲存」直接存在那一份
+    private func openExample(_ example: PotteryExample) {
+        let document: PotteryDocument
+        do {
+            document = try example.document()
+        } catch {
+            fileMessage = "範例開啟失敗：\(error.localizedDescription)"
+            return
+        }
+        model.load(document, name: example.title)
+        Autosave.remove()
+        lastAutosave = nil
+        guard let url = Workspace.freshURL(named: example.title) else { return }
+        do {
+            let data = try model.makeDocument().encoded()
+            try data.write(to: url, options: .atomic)
+            model.markSaved(name: url.deletingPathExtension().lastPathComponent, url: url)
+        } catch {
+            fileMessage = "範例複製到「我的作品」失敗：\(error.localizedDescription)"
         }
     }
 
@@ -440,10 +490,27 @@ struct ContentView: View {
     }
 
     private func saveAs() {
-        guard let data = try? model.makeDocument().encoded() else { return }
+        let data: Data
+        do {
+            data = try model.makeDocument().encoded()
+        } catch {
+            afterSave = nil
+            fileMessage = "存檔失敗：\(error.localizedDescription)"
+            return
+        }
         exportFile = PotteryFile(data: data)
         exportType = .pottery
-        showExporter = true
+        presentExporter()
+    }
+
+    /// 打開「存到哪裡」的視窗。先關掉再打開（上次沒開成的話旗標還是 true，再設 true 不會有反應），
+    /// 並等一下：從「還沒存檔」對話框按「儲存」時，那個對話框還在關，馬上開會開不出來
+    private func presentExporter() {
+        showExporter = false
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            showExporter = true
+        }
     }
 
     private func didSave(to url: URL) {
@@ -477,6 +544,18 @@ struct ContentView: View {
             // 從「檔案」App 選到的檔案在 App 外面，要先取得存取權
             let granted = url.startAccessingSecurityScopedResource()
             defer { if granted { url.stopAccessingSecurityScopedResource() } }
+            let document = try PotteryDocument.decode(try Data(contentsOf: url))
+            model.load(document, name: url.deletingPathExtension().lastPathComponent, url: url)
+            Autosave.remove()
+            lastAutosave = nil
+        } catch {
+            fileMessage = "開啟失敗：\(error.localizedDescription)"
+        }
+    }
+
+    /// 打開「我的作品」裡的檔案（App 自己的資料夾，不用另外取得存取權）
+    private func openFile(_ url: URL) {
+        do {
             let document = try PotteryDocument.decode(try Data(contentsOf: url))
             model.load(document, name: url.deletingPathExtension().lastPathComponent, url: url)
             Autosave.remove()
