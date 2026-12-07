@@ -288,9 +288,13 @@ enum DecorationRenderer {
                     pixels[i + 1] = UInt8(Float(pixels[i + 1]) * (1 - a) + g * 255 * a)
                     pixels[i + 2] = UInt8(Float(pixels[i + 2]) * (1 - a) + b * 255 * a)
                     let k = row * w + x
-                    if band.metal { metal?[k] = max(metal?[k] ?? 0, UInt8(a * 255)) } else if a > 0.5 { metal?[k] = UInt8(Float(metal?[k] ?? 0) * (1 - a)) }
+                    if let m = metal?[k] {
+                        if band.metal { metal?[k] = max(m, UInt8(a * 255)) } else if a > 0.5 { metal?[k] = UInt8(Float(m) * (1 - a)) }
+                    }
                     if let glassOpacity {
-                        opacity?[k] = max(opacity?[k] ?? 0, UInt8((glassOpacity + (inkOpacity - glassOpacity) * a) * 255))
+                        if let o = opacity?[k] {
+                            opacity?[k] = max(o, UInt8((glassOpacity + (inkOpacity - glassOpacity) * a) * 255))
+                        }
                     }
                 }
             }
