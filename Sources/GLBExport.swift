@@ -171,11 +171,33 @@ enum GLBExport {
             var extensions: [String: Any] = [:]
             switch finish {
             case .matte: break
+            case .satin:
+                roughness = 0.55
+                extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 0.3, "clearcoatRoughnessFactor": 0.35]
             case .glossy:
                 roughness = 0.35
                 extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.06]
+            case .enamel:
+                roughness = 0.12
+                extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.01]
+            case .jade:
+                // 玉質：Blender 讀得懂 KHR_materials_volume 與 transmission，但玉不是透明的；
+                // 用 KHR_materials_diffuse_transmission 一般檢視器不支援，所以只給柔和的清漆，加一點同色自發光
+                roughness = 0.4
+                extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 0.6, "clearcoatRoughnessFactor": 0.18]
+                result["emissiveFactor"] = linear(color, alpha: 1).prefix(3).map { $0 * 0.22 }
+                if let colorTexture { result["emissiveTexture"] = ["index": colorTexture] }
+            case .pearl:
+                // 珠光：KHR_materials_iridescence（薄膜干涉的彩虹光）在 Blender 4.2 以後讀得到
+                roughness = 0.3
+                extensions["KHR_materials_clearcoat"] = ["clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.12]
+                extensions["KHR_materials_iridescence"] = ["iridescenceFactor": 0.6, "iridescenceIor": 1.3,
+                                                           "iridescenceThicknessMinimum": 200, "iridescenceThicknessMaximum": 500]
+                base["baseColorFactor"] = linear(color.lightened(by: 0.25), alpha: alpha)
             case .metallic:
                 roughness = 0.28; metallic = 1
+            case .brushedMetal:
+                roughness = 0.55; metallic = 1
             case .glass:
                 roughness = input.glass.frosted ? 0.5 : 0.03
                 result["alphaMode"] = "BLEND"
@@ -192,7 +214,7 @@ enum GLBExport {
                 if let colorTexture { result["emissiveTexture"] = ["index": colorTexture] }
                 extensions["KHR_materials_emissive_strength"] = ["emissiveStrength": 2.0]
             }
-            if let metalRough, finish != .glass, finish != .metallic {
+            if let metalRough, finish != .glass, !finish.isMetal {
                 // 貼圖裡描金的地方金屬是 1、粗糙度比較低；其餘照這種質感
                 base["metallicRoughnessTexture"] = ["index": metalRough]
                 metallic = 1

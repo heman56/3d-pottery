@@ -14,19 +14,27 @@ typealias PlatformColor = NSColor
 /// 材質屬性對照教材 6-7c 的 PhysicallyBasedMaterial 表：roughness、metallic、clearcoat、specular、
 /// blending、emissiveColor／emissiveIntensity、triangleFillMode
 enum Finish: String, Codable, CaseIterable, Identifiable, Hashable {
-    case matte, glossy, metallic, glass, glow
+    case matte, satin, glossy, enamel, jade, pearl, metallic, brushedMetal, glass, glow
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .matte: "啞光"
+        case .satin: "絲光"
         case .glossy: "亮釉"
+        case .enamel: "琺瑯"
+        case .jade: "玉質"
+        case .pearl: "珠光"
         case .metallic: "金屬"
+        case .brushedMetal: "拉絲金屬"
         case .glass: "玻璃"
         case .glow: "發光"
         }
     }
+
+    /// 整件都是金屬（描金的貼圖就不用了）
+    var isMetal: Bool { self == .metallic || self == .brushedMetal }
 }
 
 /// 玻璃的設定。opacity：不透明度，0.08 幾乎全透明、0.85 接近不透明（畫面上的滑桿顯示的是「透明度」= 1 - opacity）。
@@ -61,8 +69,10 @@ enum PotteryMaterial {
         // Intel 模擬器編譯光照材質會當機，改用不受光照影響的 UnlitMaterial，並用顏色與透明度做近似
         var material: UnlitMaterial
         switch finish {
-        case .matte, .glossy, .metallic:
+        case .matte, .satin, .glossy, .enamel, .metallic, .brushedMetal:
             material = UnlitMaterial(color: color)
+        case .jade, .pearl:
+            material = UnlitMaterial(color: color.lightened(by: 0.15))
         case .glass:
             material = UnlitMaterial(color: color)
             material.blending = .transparent(opacity: .init(floatLiteral: glass.opacity))
@@ -100,16 +110,59 @@ enum PotteryMaterial {
         switch finish {
         case .matte:
             break
+        case .satin:
+            // 絲光：介於啞光和亮釉之間，柔柔的、像絲綢的微光（薄薄一層粗一點的清漆）
+            material.roughness = .init(floatLiteral: 0.55)
+            material.specular = .init(floatLiteral: 0.5)
+            material.clearcoat = .init(floatLiteral: 0.3)
+            material.clearcoatRoughness = .init(floatLiteral: 0.35)
         case .glossy:
             // 亮釉：表面有一層透明的清漆，會反出環境的光
             material.roughness = .init(floatLiteral: 0.35)
             material.clearcoat = .init(floatLiteral: 1)
             material.clearcoatRoughness = .init(floatLiteral: 0.06)
             material.specular = .init(floatLiteral: 0.7)
+        case .enamel:
+            // 琺瑯：厚厚一層玻璃質的釉，像鏡子一樣光滑，反光又亮又銳利
+            material.roughness = .init(floatLiteral: 0.12)
+            material.clearcoat = .init(floatLiteral: 1)
+            material.clearcoatRoughness = .init(floatLiteral: 0.01)
+            material.specular = .init(floatLiteral: 1)
+        case .jade:
+            // 玉質：溫潤半透光。RealityKit 沒有次表面散射，用一點點自發光（同釉色）假裝光從裡面透出來，
+            // 再加一層柔和的清漆
+            material.roughness = .init(floatLiteral: 0.4)
+            material.clearcoat = .init(floatLiteral: 0.6)
+            material.clearcoatRoughness = .init(floatLiteral: 0.18)
+            material.specular = .init(floatLiteral: 0.6)
+            if let texture {
+                material.emissiveColor = .init(color: color, texture: .init(texture))
+            } else {
+                material.emissiveColor = .init(color: color)
+            }
+            material.emissiveIntensity = 0.22
+        case .pearl:
+            // 珠光：顏色淡一點、偏白，像珍珠或貝殼內面；清漆加上微微的白色自發光，看起來有一層光暈
+            let pale = color.lightened(by: 0.25)
+            if let texture {
+                material.baseColor = .init(tint: pale, texture: .init(texture))
+            } else {
+                material.baseColor = .init(tint: pale)
+            }
+            material.roughness = .init(floatLiteral: 0.3)
+            material.clearcoat = .init(floatLiteral: 1)
+            material.clearcoatRoughness = .init(floatLiteral: 0.12)
+            material.specular = .init(floatLiteral: 0.9)
+            material.emissiveColor = .init(color: color.lightened(by: 0.8))
+            material.emissiveIntensity = 0.12
         case .metallic:
             // 金屬釉：金屬性 1，粗糙度低才反得出環境（沒有環境光時看起來會很暗）
             material.metallic = .init(floatLiteral: 1)
             material.roughness = .init(floatLiteral: 0.28)
+        case .brushedMetal:
+            // 拉絲金屬：金屬，但表面有細細的刷痕，反光糊開、不像鏡子
+            material.metallic = .init(floatLiteral: 1)
+            material.roughness = .init(floatLiteral: 0.55)
         case .glass:
             // 玻璃：半透明。光滑的玻璃粗糙度很低、加一層清漆，反光清楚；霧面的粗糙度高、不加清漆，反光模糊柔和。
             // RealityKit 在 iPad 上不做折射，玻璃看起來像不像，主要靠環境光的反射與半透明
@@ -135,7 +188,7 @@ enum PotteryMaterial {
         }
         // 描金（分段紋飾的金色）：金屬貼圖裡描金的地方是 1；粗糙度貼圖乘上這種質感原本的粗糙度，描金的地方比較光滑。
         // 玻璃（半透明）和金屬質感（整件都是金屬）不用
-        if let metallicMap, finish != .glass, finish != .metallic {
+        if let metallicMap, finish != .glass, !finish.isMetal {
             material.metallic = .init(scale: 1, texture: .init(metallicMap))
             if let roughnessMap {
                 material.roughness = .init(scale: roughnessScale(finish), texture: .init(roughnessMap))
@@ -155,8 +208,13 @@ enum PotteryMaterial {
     static func roughnessScale(_ finish: Finish) -> Float {
         switch finish {
         case .matte: 0.95
+        case .satin: 0.55
         case .glossy: 0.35
+        case .enamel: 0.12
+        case .jade: 0.4
+        case .pearl: 0.3
         case .metallic: 0.28
+        case .brushedMetal: 0.55
         case .glass: 0.03
         case .glow: 0.6
         }

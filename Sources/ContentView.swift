@@ -973,27 +973,27 @@ struct ContentView: View {
         .disabled(isZero)
     }
 
-    private var finishBinding: Binding<Finish> {
-        Binding<Finish>(get: { model.finish }, set: { model.setFinish($0) })
-    }
-
     private var ridgesBinding: Binding<Bool> {
         Binding<Bool>(get: { model.ridges }, set: { model.setRidges($0) })
     }
 
+    /// 質感：十種排成兩列（一列五個），選到的是橘色；拉坯紋另外一個開關
     private var finishRow: some View {
-        HStack(spacing: 8) {
-            Picker("質感", selection: finishBinding) {
+        VStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                 ForEach(Finish.allCases) { finish in
-                    Text(finish.title).tag(finish)
+                    FinishButton(title: finish.title, isOn: model.finish == finish) {
+                        model.setFinish(finish)
+                    }
                 }
             }
-            .pickerStyle(.segmented)
-
-            Toggle("拉坯紋", isOn: ridgesBinding)
-                .toggleStyle(.button)
-                .tint(potteryAccent)
-                .fixedSize()
+            HStack {
+                Spacer()
+                Toggle("拉坯紋", isOn: ridgesBinding)
+                    .toggleStyle(.button)
+                    .tint(potteryAccent)
+                    .fixedSize()
+            }
         }
     }
 
@@ -1486,6 +1486,27 @@ private enum MenuSection: String, CaseIterable, Identifiable {
         case .pattern: "paintpalette"
         case .finish: "sparkles"
         }
+    }
+}
+
+/// 質感的按鈕：平分格子的寬度，字太長（拉絲金屬）時自動縮小
+private struct FinishButton: View {
+    let title: String
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(RoundedRectangle(cornerRadius: 10).fill(isOn ? Color.orange : potteryAccent))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
