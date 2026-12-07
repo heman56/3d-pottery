@@ -14,3 +14,4 @@ works/
 
 # 打包好、要上傳到 Releases 的檔案
 dist/
+__pycache__/
