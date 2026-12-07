@@ -3,7 +3,7 @@ import simd
 
 /// 把陶器匯出成 glTF 二進位（.glb），可以直接拖進 Blender。
 /// 單位公尺、Y 軸朝上、逆時針為正面，和畫面上的座標一致；外側、內壁、內底是三個材質（三個 primitive）。
-/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手、壺嘴也各是一個物件（node「Handle」「Spout」）。
+/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手、壺嘴、高足也各是一個物件（node「Handle」「Spout」「Stem」）。
 /// 材質對照：baseColor＝釉色×花紋貼圖，roughness／metallic 依質感，亮釉加 KHR_materials_clearcoat，
 /// 發光用 emissive，拉坯紋是 normalTexture。
 /// 玻璃用 alphaMode BLEND（一般檢視器看得到半透明），再加上 KHR_materials_transmission／ior／volume：
@@ -22,6 +22,8 @@ enum GLBExport {
         var handleCurve: ProfileCurve?
         var spout: Spout?
         var spoutCurve: ProfileCurve?
+        /// 高足的輪廓（已接上壺身底部）；有高足時壺身和其他配件都往上墊高
+        var stemCurve: ProfileCurve?
         var ridges: Bool
         var ridgeSeed: UInt32 = 0
         var photo: UIImage?
@@ -155,21 +157,27 @@ enum GLBExport {
         ]
 
         // 壺身；有蓋子就再加一個物件，蓋在壺口上（蓋子外面用 0 號材質、底下用 1 號，和壺身成套）
+        // 有高足時，壺身和蓋子、把手、壺嘴都坐在高足上面（往上移高足的高度）
+        let base = Double(input.stemCurve?.height ?? 0)
         var meshes: [[String: Any]] = [["name": "Pottery", "primitives": primitives(of: geometry)]]
-        var nodes: [[String: Any]] = [["name": "Pottery", "mesh": 0]]
+        var nodes: [[String: Any]] = [["name": "Pottery", "mesh": 0, "translation": [0, base, 0]]]
         if let lid = input.lid {
             let made = PotteryScene.makeLidGeometry(lid, spec: input.spec)
             meshes.append(["name": "Lid", "primitives": primitives(of: made.geometry)])
-            nodes.append(["name": "Lid", "mesh": meshes.count - 1, "translation": [0, Double(made.fit.seat), 0]])
+            nodes.append(["name": "Lid", "mesh": meshes.count - 1, "translation": [0, base + Double(made.fit.seat), 0]])
         }
         if let handle = input.handle, let curve = input.handleCurve {
             meshes.append(["name": "Handle", "primitives": primitives(of: PotteryScene.makeHandleGeometry(handle, curve: curve, spec: input.spec))])
-            nodes.append(["name": "Handle", "mesh": meshes.count - 1])
+            nodes.append(["name": "Handle", "mesh": meshes.count - 1, "translation": [0, base, 0]])
         }
         if let spout = input.spout, let curve = input.spoutCurve {
             let made = PotteryScene.makeSpoutGeometry(spout, curve: curve, spec: input.spec, holes: !isGlass)
             meshes.append(["name": "Spout", "primitives": primitives(of: made, layerMaterials: [0, 1, 3])])
-            nodes.append(["name": "Spout", "mesh": meshes.count - 1])
+            nodes.append(["name": "Spout", "mesh": meshes.count - 1, "translation": [0, base, 0]])
+        }
+        if let curve = input.stemCurve {
+            meshes.append(["name": "Stem", "primitives": primitives(of: PotteryScene.makeStemGeometry(curve, spec: input.spec))])
+            nodes.append(["name": "Stem", "mesh": meshes.count - 1])
         }
 
         var root: [String: Any] = [

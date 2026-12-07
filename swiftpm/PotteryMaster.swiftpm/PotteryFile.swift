@@ -42,6 +42,8 @@ struct PotteryDocument: Codable {
     var foot: Foot?
     /// 壺嘴（舊檔、沒有壺嘴的作品沒有）
     var spout: Spout?
+    /// 高足（舊檔、沒有高足的作品沒有）
+    var stem: Stem?
 
     enum LoadError: LocalizedError {
         case unreadable, newerVersion, badShape

@@ -39,6 +39,9 @@ final class PotteryScene {
     private let spoutInner = ModelEntity()
     private let spoutDark = ModelEntity()
     private var spoutTop: Float = 0
+    /// 高足（杯柄＋杯腳）：放在轉盤上，壺身（pot，連同蓋子、把手、壺嘴）往上墊高 stemHeight
+    private let stemEntity = ModelEntity()
+    private var stemHeight: Float = 0
     private var darkMaterial = UnlitMaterial(color: UIColor(white: 0.08, alpha: 1))
     /// 最近一次要求的相機高度（陶器高度）；蓋子抬起來時要看得到蓋子
     private var focusHeight: Float = PotteryModel.defaultHeight
@@ -122,7 +125,7 @@ final class PotteryScene {
         turntable.addChild(pot)
         let sortGroup = ModelSortGroup(depthPass: nil)
         // 玻璃從裡畫到外：內底 → 內壁 → 蓋子底下 → 外側 → 蓋子外面
-        let order = [potFloor, potInner, spoutDark, lidUnder, spoutInner, potOuter, spoutOuter, handleEntity, lidOuter]
+        let order = [potFloor, potInner, spoutDark, lidUnder, spoutInner, stemEntity, potOuter, spoutOuter, handleEntity, lidOuter]
         for (index, layer) in order.enumerated() {
             layer.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(index)))
         }
@@ -131,6 +134,7 @@ final class PotteryScene {
         lid.addChild(lidUnder)
         lid.isEnabled = false
         pot.addChild(lid)
+        turntable.addChild(stemEntity)
         root.addChild(turntable)
         root.addChild(lightSource)
 
@@ -138,7 +142,7 @@ final class PotteryScene {
         applyCamera()
 
         #if targetEnvironment(simulator)
-        turntable.addChild(cavity)
+        pot.addChild(cavity)
         #else
         // 主光：從右上前方打來，產生柔和的陰影
         let sun = DirectionalLight()
@@ -167,7 +171,7 @@ final class PotteryScene {
         focusHeight = height
         // 蓋子抬起來時，整個蓋子也要在畫面裡
         let lidHighest = lidFit.map { $0.seat + lidTargetLift + lidTop } ?? 0
-        targetLookAt = [0, max(height, lidHighest, handleTop, spoutTop) * 0.4, 0]
+        targetLookAt = [0, (stemHeight + max(height, lidHighest, handleTop, spoutTop)) * 0.4, 0]
         if immediately {
             lookAt = targetLookAt
             applyCamera()
@@ -344,6 +348,23 @@ final class PotteryScene {
         setFocusHeight(focusHeight)
     }
 
+    /// 重新產生高足（高足改了，或壺身底部改了）。nil 就拿掉高足，壺身放回轉盤上
+    /// refocus：拖曳錨點時先不要移相機（和壺身的高度一樣，放開手指再移）
+    func setStem(_ curve: ProfileCurve?, spec: VesselSpec, refocus: Bool = true) {
+        guard let curve else {
+            stemEntity.model = nil
+            stemHeight = 0
+            pot.position.y = 0
+            setFocusHeight(focusHeight)
+            return
+        }
+        let geometry = Self.makeStemGeometry(curve, spec: spec)
+        stemEntity.model = Self.meshes(from: geometry, layers: 1, name: "stem")[0].map { ModelComponent(mesh: $0, materials: [material]) }
+        stemHeight = curve.height
+        pot.position.y = stemHeight
+        if refocus { setFocusHeight(focusHeight) }
+    }
+
     /// 入窯燒製：約 6 秒。升溫（1.5 秒）→ 高溫火光閃動 → 慢慢降溫。背景跟著變暗，像在窯裡
     func fire(onEnd: @escaping () -> Void) {
         guard fireTime == nil else { return }
@@ -416,7 +437,7 @@ final class PotteryScene {
         #if !targetEnvironment(simulator)
         guard let environment = await StudioLighting.load() else { return }
         lightSource.components.set(ImageBasedLightComponent(source: .single(environment), intensityExponent: 2.3))
-        for entity in potLayers + [lidOuter, lidUnder, handleEntity, spoutOuter, spoutInner, disc] {
+        for entity in potLayers + [lidOuter, lidUnder, handleEntity, spoutOuter, spoutInner, stemEntity, disc] {
             entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: lightSource))
         }
         #endif
@@ -591,6 +612,7 @@ final class PotteryScene {
         lidOuter.model?.materials = [material]
         lidUnder.model?.materials = [interiorMaterial]
         handleEntity.model?.materials = [material]
+        stemEntity.model?.materials = [material]
         spoutOuter.model?.materials = [material]
         spoutInner.model?.materials = [interiorMaterial]
         spoutDark.model?.materials = [darkMaterial]
@@ -639,7 +661,7 @@ final class PotteryScene {
         lid.orientation = simd_quatf(angle: lidTilt, axis: [1, 0, 0])
     }
 
-    /// 蓋子頂面曲線的原點（蓋緣頂端）在陶器座標裡的高度：畫曲線、拉曲線時加上這個高度
+    /// 蓋子頂面曲線的原點（蓋緣頂端）在壺身座標裡的高度：畫曲線、拉曲線時加上這個高度（有高足時再加上高足的高度）
     var lidCurveOffset: Float {
         guard let fit = lidFit else { return 0 }
         return fit.seat + fit.band + lidLift
@@ -843,7 +865,9 @@ final class PotteryScene {
 
         func uv(_ column: Int, _ layer: Int) -> SIMD2<Float> {
             guard let tiles = spec.tiles else {
-                return [columns[column].patternU + spec.patternShift, Float(layer) / Float(layers - 1)]
+                // v 從轉盤量到口沿：有高足時，壺身從高足的頂端開始（沒有高足時就是 layer / (layers - 1)）
+                let y = spec.stemHeight + Float(layer) / Float(layers - 1) * height
+                return [columns[column].patternU + spec.patternShift, y / max(spec.totalHeight, 1e-6)]
             }
             // 整數拼貼：u 繞一圈剛好 around 張（t 在接縫是 0 與 1，所以頭尾剛好接上），
             // v 從底到口剛好 up 張。v 往上增加：RealityKit 的 v = 0 在貼圖下緣

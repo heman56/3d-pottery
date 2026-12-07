@@ -39,8 +39,10 @@ final class PotteryModel {
     private(set) var foot: Foot?
     /// 壺嘴（nil 就是沒有壺嘴）
     private(set) var spout: Spout?
+    /// 高足：杯柄＋杯腳（nil 就是沒有高足，壺身直接放在轉盤上）
+    private(set) var stem: Stem?
 
-    enum EditTarget { case body, lid, handle, spout }
+    enum EditTarget { case body, lid, handle, spout, stem }
     private(set) var glaze: Glaze = .clay
     private(set) var baseShape: BaseShape = .circle
     private(set) var twist: Float = 0
@@ -75,8 +77,24 @@ final class PotteryModel {
                           wallThickness: finish == .glass ? 0.003 : 0.006, ledge: lid?.style == .inset,
                           foot: foot?.spec(bottomRadius: radii[0]),
                           // 有壺嘴時，花紋的中心從正面（壺嘴的位置）轉到側面
-                          patternShift: spout == nil ? 0 : 0.25)
+                          patternShift: spout == nil ? 0 : 0.25,
+                          stemHeight: stemHeight)
     }
+
+    /// 高足的高度：壺身往上墊高這麼多（沒有高足是 0）
+    var stemHeight: Float { stem?.height ?? 0 }
+
+    /// 整件的高度（高足＋壺身），相機要看的範圍
+    var totalHeight: Float { stemHeight + height }
+
+    /// 現在正在拉的是高足的曲線
+    var isEditingStem: Bool { editTarget == .stem && stem != nil }
+
+    /// 高足實際的曲線：最頂的錨點接在壺身底部
+    var stemCurve: ProfileCurve? { stem?.resolved(bottomRadius: radii[0]) }
+
+    /// 正在拉的曲線在畫面上要往上移多少：高足從轉盤算起；壺身、蓋子、把手、壺嘴都坐在高足上面
+    var curveBase: Float { isEditingStem ? 0 : stemHeight }
 
     /// 蓋子和壺口怎麼合（沒有蓋子就是 nil）
     var lidFit: LidFit? { lid.map { LidFit(spec: spec, style: $0.style) } }
@@ -116,6 +134,7 @@ final class PotteryModel {
         if isEditingLid, let curve = lidCurve { return curve }
         if isEditingHandle, let curve = handleCurve { return curve }
         if isEditingSpout, let curve = spoutCurve { return curve }
+        if isEditingStem, let curve = stemCurve { return curve }
         return editableProfile
     }
     var mode: Mode = .sculpt
@@ -152,12 +171,13 @@ final class PotteryModel {
         var handle: Handle?
         var foot: Foot?
         var spout: Spout?
+        var stem: Stem?
     }
 
     var mark: Mark {
         Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass,
              ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
-             profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout)
+             profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout, stem: stem)
     }
 
     /// 有改動還沒存。退回到存檔時的樣子就又算沒改動
@@ -191,6 +211,7 @@ final class PotteryModel {
         handle = nil
         foot = nil
         spout = nil
+        stem = nil
         editTarget = .body
         lidOpen = false
         markSaved(name: nil, url: nil)
@@ -217,6 +238,7 @@ final class PotteryModel {
         var handle: Handle?
         var foot: Foot?
         var spout: Spout?
+        var stem: Stem?
     }
 
     private static let historyLimit = 60
@@ -230,7 +252,8 @@ final class PotteryModel {
 
     private var snapshot: Snapshot {
         Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass, ridges: ridges,
-                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout)
+                 tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout,
+                 stem: stem)
     }
 
     private func restore(_ s: Snapshot) {
@@ -250,12 +273,14 @@ final class PotteryModel {
         handle = s.handle
         foot = s.foot
         spout = s.spout
+        stem = s.stem
         if lid == nil {
             lidOpen = false
             if editTarget == .lid { editTarget = .body }
         }
         if handle == nil && editTarget == .handle { editTarget = .body }
         if spout == nil && editTarget == .spout { editTarget = .body }
+        if stem == nil && editTarget == .stem { editTarget = .body }
     }
 
     private func record(_ before: Snapshot) {
@@ -342,7 +367,8 @@ final class PotteryModel {
         PotteryDocument(radii: radii, baseShape: baseShape, twist: twist, glaze: glaze, pattern: pattern,
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
                         photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height,
-                        glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle, foot: foot, spout: spout)
+                        glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle, foot: foot, spout: spout,
+                        stem: stem)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
@@ -378,6 +404,9 @@ final class PotteryModel {
         handle = document.handle?.validated()
         foot = document.foot?.validated()
         spout = document.spout?.validated()
+        stem = document.stem?.validated(bottomRadius: radii[0])
+        // 高足和圈足不會同時有（舊版 App 存不出來；保險起見以高足為準）
+        if stem != nil { foot = nil }
         editTarget = .body
         lidOpen = false
         fileName = name
@@ -542,6 +571,11 @@ final class PotteryModel {
     func apply(_ preset: Preset) {
         record(snapshot)
         setProfile(preset.curve)
+        // 高腳杯：杯身配一根有球節的高足（已經有高足就保留原本的，只換杯身）
+        if preset == .goblet && stem == nil {
+            stem = Stem(kind: .knop, bottomRadius: radii[0])
+            foot = nil
+        }
     }
 
     // MARK: 貝氏曲線
@@ -573,6 +607,8 @@ final class PotteryModel {
             handle?.anchors = curve.anchors
         } else if isEditingSpout {
             spout?.anchors = curve.anchors
+        } else if isEditingStem {
+            stem?.anchors = curve.anchors
         } else {
             setProfile(curve)
         }
@@ -589,6 +625,11 @@ final class PotteryModel {
         } else if isEditingSpout {
             commitStrokeStart()
             moveSpoutAnchor(i, in: &curve, to: point)
+        } else if isEditingStem {
+            commitStrokeStart()
+            // 最底的錨點貼著轉盤（杯腳的外緣，只能左右拉）；最頂的錨點接在壺身底部，只能上下拉（高足的高度）
+            curve.moveAnchor(i, to: point, minRadius: Stem.minRadius, maxRadius: Stem.maxRadius, topHeights: Stem.heights)
+            if i == curve.count - 1 { curve.anchors[i].point.x = radii[0] }
         } else if isEditingLid {
             guard i > 0, let fit = lidFit else { return }
             commitStrokeStart()
@@ -677,10 +718,30 @@ final class PotteryModel {
 
     // MARK: 圈足
 
+    /// 加上圈足時拿掉高足（兩個都是壺身底下的東西，只能選一個）
     func setFootEnabled(_ on: Bool) {
         guard on != (foot != nil) else { return }
         record(snapshot)
         foot = on ? Foot() : nil
+        if on {
+            stem = nil
+            if editTarget == .stem { editTarget = .body }
+        }
+    }
+
+    // MARK: 高足
+
+    /// 加上高足、換種類或拿掉（nil）。換種類時換成那一種的預設形狀。加上高足時拿掉圈足
+    func setStemKind(_ kind: Stem.Kind?) {
+        guard kind != stem?.kind else { return }
+        record(snapshot)
+        if let kind {
+            stem = Stem(kind: kind, bottomRadius: radii[0])
+            foot = nil
+        } else {
+            stem = nil
+            if editTarget == .stem { editTarget = .body }
+        }
     }
 
     /// 圈足的高度、寬度滑桿：拖一次算一步
@@ -814,7 +875,7 @@ final class PotteryModel {
     }
 
     enum Preset: CaseIterable, Identifiable {
-        case clay, cup, bowl, vase
+        case clay, cup, bowl, vase, goblet
 
         var id: Self { self }
 
@@ -824,6 +885,7 @@ final class PotteryModel {
             case .cup: "杯子"
             case .bowl: "碗"
             case .vase: "花瓶"
+            case .goblet: "高腳杯"
             }
         }
 
@@ -833,6 +895,7 @@ final class PotteryModel {
             case .cup: "cup.and.saucer.fill"
             case .bowl: "fork.knife"
             case .vase: "drop.fill"
+            case .goblet: "wineglass"
             }
         }
 
@@ -849,6 +912,9 @@ final class PotteryModel {
                 return ProfileCurve(anchors: [A(0.07, 0), A(0.15, 0.11), A(0.20, h)])
             case .vase:
                 return ProfileCurve(anchors: [A(0.09, 0), A(0.145, 0.12), A(0.07, 0.25), A(0.05, h)])
+            case .goblet:
+                // 杯身：底部細細的接在高足上，往上鼓出再微微外撇（像圖片上的高腳杯）
+                return ProfileCurve(anchors: [A(0.014, 0), A(0.034, 0.045), A(0.040, 0.10), A(0.046, 0.14)])
             }
         }
 
@@ -983,6 +1049,11 @@ struct VesselSpec: Equatable {
     var foot: FootSpec?
     /// 花紋的 u 往後挪多少（一圈是 1）：有壺嘴時把花紋中心轉到側面
     var patternShift: Float = 0
+    /// 高足的高度（公尺，沒有高足是 0）：壺身坐在高足上面。花紋的 v 從轉盤量到口沿，高足和壺身接得起來
+    var stemHeight: Float = 0
+
+    /// 整件的高度（高足＋壺身）
+    var totalHeight: Float { stemHeight + height }
 }
 
 /// 照片拼貼：繞一圈、從底到口各幾張（整數）。張數改變時，網格的 UV 要重算

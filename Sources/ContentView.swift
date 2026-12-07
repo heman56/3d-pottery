@@ -53,7 +53,7 @@ struct ContentView: View {
             sceneView
             if isEditingCurve {
                 CurveOverlay(curve: model.editingCurve, selected: validSelection, scene: scene, isLid: model.isEditingLid,
-                             planar: curvePlanar, sides: curveSides,
+                             base: model.curveBase, planar: curvePlanar, sides: curveSides,
                              guide: model.isEditingSpout ? model.spec.rimTop : nil,
                              guideStart: model.spec.surfaceDistance(at: model.height, direction: [-1, 0, 0]))
                     .ignoresSafeArea()
@@ -78,6 +78,7 @@ struct ContentView: View {
             scene.setLid(model.lid, spec: model.spec)
             scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
             scene.setSpout(model.spout, curve: model.spoutCurve, spec: model.spec, holes: model.finish != .glass)
+            scene.setStem(model.stemCurve, spec: model.spec)
             scene.setFocusHeight(model.height, immediately: true)
             await scene.loadTextures()
             await scene.prepareRidgeSeed(model.nextRidgeSeed)
@@ -96,6 +97,7 @@ struct ContentView: View {
                 scene.setLid(model.lid, spec: model.spec)
                 updateHandle()
                 updateSpout()
+                updateStem()
             }
             // 拖曳中不移相機，放開時（curveDragEnded）再移
             .onChange(of: model.height) { if curveGrab == nil { scene.setFocusHeight(model.height) } }
@@ -113,6 +115,7 @@ struct ContentView: View {
             }
             .onChange(of: model.handle) { updateHandle() }
             .onChange(of: model.spout) { updateSpout() }
+            .onChange(of: model.stem) { updateStem() }
             .onChange(of: handleAlignKey) { scene.setHandleEditing(alignDirection) }
             .onChange(of: model.lidOpen) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
             .onChange(of: isEditingLid) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
@@ -125,6 +128,10 @@ struct ContentView: View {
 
     private func updateSpout() {
         scene.setSpout(model.spout, curve: model.spoutCurve, spec: model.spec, holes: model.finish != .glass)
+    }
+
+    private func updateStem() {
+        scene.setStem(model.stemCurve, spec: model.spec, refocus: curveGrab == nil)
     }
 
     /// 拉把手、壺嘴的曲線時，轉盤要轉到它的方向停住；換了把手種類（方向不同）也要重轉
@@ -333,7 +340,8 @@ struct ContentView: View {
                 let input = GLBExport.Input(spec: model.spec, glaze: model.glaze, pattern: model.pattern,
                                             finish: model.finish, glass: model.glass, lid: model.lid,
                                             handle: model.handle, handleCurve: model.handleCurve,
-                                            spout: model.spout, spoutCurve: model.spoutCurve, ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
+                                            spout: model.spout, spoutCurve: model.spoutCurve, stemCurve: model.stemCurve,
+                                            ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
                     return
@@ -509,7 +517,8 @@ struct ContentView: View {
         case .sculpt where model.camera.pitch > 1.2:
             "從上面看不能塑形，換個角度吧！"
         case .sculpt:
-            model.isEditingSpout ? "拖曳圓點改變壺嘴，嘴口拉到虛線就和口沿一樣高（三山齊）"
+            model.isEditingStem ? "拖曳圓點改變杯柄和杯腳，最頂的點上下拉改變高度"
+                : model.isEditingSpout ? "拖曳圓點改變壺嘴，嘴口拉到虛線就和口沿一樣高（三山齊）"
                 : model.isEditingHandle ? "拖曳圓點改變把手的形狀，兩端的點沿著壺身滑動"
                 : model.isEditingLid ? "拖曳圓點改變蓋子的形狀，點一下曲線加一個點"
                 : model.tool == .curve ? "拖曳圓點改變輪廓，點一下曲線加一個點" : "用手指在轉盤上拖曳，推出你想要的形狀！"
@@ -527,13 +536,17 @@ struct ContentView: View {
                 case .sculpt where usesCurve:
                     curveDragChanged(value)
                 case .sculpt:
+                    // 有高足時壺身墊高了：手指的高度先扣掉高足，才是壺身上的高度
+                    let base = model.stemHeight
                     guard !isFiring, !scene.isTooSteepToSculpt,
-                          let rough = scene.profilePoint(at: value.location),
-                          rough.y >= 0, rough.y <= model.height else { return }
+                          let roughPoint = scene.profilePoint(at: value.location) else { return }
+                    let rough = roughPoint - SIMD3<Float>(0, base, 0)
+                    guard rough.y >= 0, rough.y <= model.height else { return }
                     // 先用轉軸平面估出高度與目前的半徑，再把平面移到外緣切點的位置重算一次
                     let depth = scene.tangentDepth(radius: model.surfaceRadius(atHeight: rough.y))
-                    guard let p = scene.profilePoint(at: value.location, towardCamera: depth),
-                          p.y >= 0, p.y <= model.height else { return }
+                    guard let raised = scene.profilePoint(at: value.location, towardCamera: depth) else { return }
+                    let p = raised - SIMD3<Float>(0, base, 0)
+                    guard p.y >= 0, p.y <= model.height else { return }
                     // 剖面平面通過轉軸，所以離轉軸的水平距離就是半徑
                     let fingerRadius = hypot(p.x, p.z)
                     if !isSculpting {
@@ -566,7 +579,9 @@ struct ContentView: View {
     }
 
     /// 用曲線塑形：選了「拉曲線」，或正在改蓋子（蓋子只能拉曲線）
-    private var usesCurve: Bool { model.tool == .curve || model.isEditingLid || model.isEditingHandle || model.isEditingSpout }
+    private var usesCurve: Bool {
+        model.tool == .curve || model.isEditingLid || model.isEditingHandle || model.isEditingSpout || model.isEditingStem
+    }
 
     /// 把手、壺嘴的曲線畫在通過轉軸的平面上
     private var curvePlanar: Bool { model.isEditingHandle || model.isEditingSpout }
@@ -584,7 +599,7 @@ struct ContentView: View {
     private var isEditingLid: Bool { isEditingCurve && model.isEditingLid }
 
     /// 曲線座標加上多少才是陶器座標（蓋子抬起來的高度）
-    private var curveOffset: Float { model.isEditingLid ? scene.lidCurveOffset : 0 }
+    private var curveOffset: Float { (model.isEditingLid ? scene.lidCurveOffset : 0) + model.curveBase }
 
     /// 選到的錨點；退回之後錨點可能變少，超出範圍就當作沒選
     private var validSelection: Int? {
@@ -666,6 +681,7 @@ struct ContentView: View {
                     if model.lid != nil { Text("蓋子").tag(PotteryModel.EditTarget.lid) }
                     if model.handle != nil { Text("把手").tag(PotteryModel.EditTarget.handle) }
                     if model.spout != nil { Text("壺嘴").tag(PotteryModel.EditTarget.spout) }
+                    if model.stem != nil { Text("高足").tag(PotteryModel.EditTarget.stem) }
                 }
                 .pickerStyle(.segmented)
                 .frame(width: CGFloat(60 + 50 * partCount))
@@ -686,9 +702,9 @@ struct ContentView: View {
         .background(.ultraThinMaterial, in: Capsule())
     }
 
-    /// 有幾個配件可以拉曲線（蓋子、把手、壺嘴）
+    /// 有幾個配件可以拉曲線（蓋子、把手、壺嘴、高足）
     private var partCount: Int {
-        [model.lid != nil, model.handle != nil, model.spout != nil].filter { $0 }.count
+        [model.lid != nil, model.handle != nil, model.spout != nil, model.stem != nil].filter { $0 }.count
     }
 
     private func anchorButtons(_ i: Int) -> some View {
@@ -831,6 +847,7 @@ struct ContentView: View {
     private func hasPart(_ part: MenuPart) -> Bool {
         switch part {
         case .foot: model.foot != nil
+        case .stem: model.stem != nil
         case .lid: model.lid != nil
         case .handle: model.handle != nil
         case .spout: model.spout != nil
@@ -848,6 +865,7 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             switch menuPart {
             case .foot: footRow
+            case .stem: stemRow
             case .lid: lidRows
             case .handle: handleRows
             case .spout: spoutRows
@@ -1065,6 +1083,37 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 高足
+
+    private var stemKindBinding: Binding<Stem.Kind> {
+        Binding<Stem.Kind>(get: { model.stem?.kind ?? .knop }, set: { model.setStemKind($0) })
+    }
+
+    /// 高足（杯柄＋杯腳）：加不加、哪一種起始形狀（直柄／球節／喇叭）；形狀用「塑形」裡的曲線拉。
+    /// 和圈足只能選一個
+    private var stemRow: some View {
+        HStack(spacing: 8) {
+            CapsuleButton(title: "高足", symbol: model.stem == nil ? "plus.circle" : "checkmark.circle.fill",
+                          isOn: model.stem != nil) {
+                model.setStemKind(model.stem == nil ? .knop : nil)
+            }
+            .fixedSize()
+            if model.stem != nil {
+                Picker("高足", selection: stemKindBinding) {
+                    ForEach(Stem.Kind.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+            } else {
+                Text("杯柄＋杯腳，像高腳杯")
+                    .font(.system(.subheadline, design: .rounded))
+                    .foregroundStyle(Self.brown)
+                Spacer()
+            }
+        }
+    }
+
     // MARK: 把手
 
     private var handleKindBinding: Binding<Handle.Kind> {
@@ -1254,15 +1303,16 @@ private enum MenuSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// 「配件」裡的四種配件
+/// 「配件」裡的五種配件
 private enum MenuPart: String, CaseIterable, Identifiable {
-    case foot, lid, handle, spout
+    case foot, stem, lid, handle, spout
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .foot: "圈足"
+        case .stem: "高足"
         case .lid: "蓋子"
         case .handle: "把手"
         case .spout: "壺嘴"

@@ -83,6 +83,8 @@ struct CurveOverlay: View {
     let scene: PotteryScene
     /// 畫的是蓋子的曲線：每一幀加上蓋子目前抬起來的高度（蓋子正在往上移）
     var isLid = false
+    /// 曲線座標的 y 再加多少才是畫面上的高度：有高足時壺身墊高了（拉高足本身的曲線時是 0）
+    var base: Float = 0
     /// 把手：曲線在通過轉軸的平面上；側把只畫右邊
     var planar = false
     var sides: [Float] = [-1, 1]
@@ -109,8 +111,8 @@ struct CurveOverlay: View {
     /// 三山齊的虛線：嘴口對齊口沿時變成橘色
     private func drawGuide(in context: inout GraphicsContext, height: Float) {
         guard let tip = curve.anchors.last?.point,
-              let start = scene.screenPoint([-guideStart, height], side: 1, planar: planar),
-              let end = scene.screenPoint([tip.x + 0.02, height], side: 1, planar: planar) else { return }
+              let start = scene.screenPoint([-guideStart, height + base], side: 1, planar: planar),
+              let end = scene.screenPoint([tip.x + 0.02, height + base], side: 1, planar: planar) else { return }
         let level = abs(tip.y - height) < 0.0005
         var line = Path()
         line.move(to: start)
@@ -125,7 +127,7 @@ struct CurveOverlay: View {
     }
 
     private func draw(in context: inout GraphicsContext, side: Float) {
-        let offset = isLid ? scene.lidCurveOffset : 0
+        let offset = (isLid ? scene.lidCurveOffset : 0) + base
         func screen(_ p: SIMD2<Float>) -> CGPoint? { scene.screenPoint([p.x, p.y + offset], side: side, planar: planar) }
         // 左邊是鏡像，淡一點，讓人知道主要是拉右邊
         context.opacity = side > 0 ? 1 : 0.55
