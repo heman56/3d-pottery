@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""產生內建的經典器形範例（Resources/Examples/example-*.pottery）。
+"""產生內建的經典器形範例（Resources/Examples/exampleNN-*.pottery，NN 是 EXAMPLES 裡的順序，和 App 選單的編號相同）。
 
 尺寸以公分寫在下面的 EXAMPLES（照博物館常見的實物），程式換算成公尺，
 用和 App 一樣的貝氏曲線算法（Sources/Profile.swift）算出 48 層半徑，
@@ -21,7 +21,10 @@ OUT = ROOT / "Resources" / "Examples"
 ORNAMENTS = ROOT / "Resources" / "Ornaments"
 
 # 手動調整過的範例（key），不覆蓋
-TUNED: set[str] = set()
+TUNED: set[str] = {
+    "meiping", "yuhuchun", "tianqiuping", "gourd", "willowLeaf", "generalJar",
+    "gaiwan", "stemCup", "enamelGoblet", "teapot", "bailTeapot", "hexTwist",
+}
 
 SLICES = 48
 MIN_R, MAX_R = 0.01, 0.28
@@ -464,9 +467,9 @@ def build(ex):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     built = []
-    for ex in EXAMPLES:
+    for number, ex in enumerate(EXAMPLES, 1):
         doc, geo = build(ex)
-        path = OUT / f"example-{ex['key']}.pottery"
+        path = OUT / f"example{number:02d}-{ex['key']}.pottery"
         built.append((ex, doc, geo))
         if ex["key"] in TUNED:
             print(f"{path.name}: 手動調整過，不覆蓋")

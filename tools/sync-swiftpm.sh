@@ -11,5 +11,6 @@ cp Resources/Ornaments/*.png swiftpm/PotteryMaster.swiftpm/Resources/Ornaments/
 echo "已同步 $(ls Resources/Ornaments/*.png | wc -l | tr -d ' ') 個紋樣圖檔"
 # 內建的經典範例（tools/examples/make_examples.py 產生）
 mkdir -p swiftpm/PotteryMaster.swiftpm/Resources/Examples
+rm -f swiftpm/PotteryMaster.swiftpm/Resources/Examples/*.pottery   # 改名或刪掉的範例不要留著
 cp Resources/Examples/*.pottery swiftpm/PotteryMaster.swiftpm/Resources/Examples/
 echo "已同步 $(ls Resources/Examples/*.pottery | wc -l | tr -d ' ') 個範例"

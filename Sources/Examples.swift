@@ -1,6 +1,7 @@
 import Foundation
 
-/// 內建的經典器形範例：Resources/Examples 裡的 .pottery 檔（由 tools/examples/make_examples.py 產生）。
+/// 內建的經典器形範例：Resources/Examples 裡的 .pottery 檔（由 tools/examples/make_examples.py 產生，
+/// 在 App 裡手動調整過的會直接放回去取代）。
 /// 尺寸照博物館常見的實物，打開後可以直接修改，再另存成自己的作品
 enum PotteryExample: String, CaseIterable, Identifiable {
     case meiping, yuhuchun, tianqiuping, gourd, willowLeaf
@@ -31,8 +32,14 @@ enum PotteryExample: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 檔名（不含 .pottery）
-    var file: String { "example-\(rawValue)" }
+    /// 範例編號：01～16，依上面列出的順序
+    var number: Int { (Self.allCases.firstIndex(of: self) ?? 0) + 1 }
+
+    /// 選單上顯示的名字，前面加編號（例如「01 梅瓶」）。複製到「我的作品」的檔名仍然只用 title
+    var numberedTitle: String { String(format: "%02d ", number) + title }
+
+    /// 檔名（不含 .pottery），例如 example01-meiping
+    var file: String { String(format: "example%02d-", number) + rawValue }
 
     enum Category: CaseIterable, Identifiable {
         case vase, jar, bowl, pot

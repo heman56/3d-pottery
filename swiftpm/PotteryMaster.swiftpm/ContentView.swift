@@ -377,7 +377,7 @@ struct ContentView: View {
                 ForEach(PotteryExample.Category.allCases) { category in
                     Section(category.title) {
                         ForEach(category.examples) { example in
-                            Button(example.title) { request(.example(example)) }
+                            Button(example.numberedTitle) { request(.example(example)) }
                         }
                     }
                 }
