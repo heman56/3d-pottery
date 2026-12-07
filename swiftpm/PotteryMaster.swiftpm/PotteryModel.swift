@@ -44,6 +44,18 @@ final class PotteryModel {
     private(set) var stem: Stem?
     /// 分段紋飾：由下往上一段段的二方連續紋樣與線條（空的就只有整面花紋）
     private(set) var bands: [Band] = []
+    /// 蓋子的分段紋飾：從蓋緣（0）沿著表面量到蓋頂（1）。空的就是素面的蓋子
+    private(set) var lidBands: [Band] = []
+    /// 杯托（nil 就是沒有杯托）
+    private(set) var saucer: Saucer?
+    /// 杯壁厚度（公尺）。玻璃最多 3 mm
+    private(set) var wall: Float = PotteryModel.defaultWall
+    static let defaultWall: Float = 0.006
+    static let walls: ClosedRange<Float> = 0.002...0.010
+    /// 分段紋飾現在改的是壺身還是蓋子（只是畫面狀態，不存檔、不進復原紀錄）
+    var bandPart: BandPart = .body
+
+    enum BandPart { case body, lid }
 
     enum EditTarget { case body, lid, handle, spout, stem }
     private(set) var glaze: Glaze = .clay
@@ -78,7 +90,7 @@ final class PotteryModel {
         let tiled = ((pattern == .photo && photo != nil) || pattern.isTexture) && bands.isEmpty
         let tiles = tiled ? TileSpec(around: tilesAround, up: tilesUp) : nil
         return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles,
-                          wallThickness: finish == .glass ? 0.003 : 0.006, ledge: lid?.style == .inset,
+                          wallThickness: wallThickness, ledge: lid?.style == .inset,
                           foot: foot?.spec(bottomRadius: radii[0]),
                           // 有壺嘴時，花紋的中心從正面（壺嘴的位置）轉到側面
                           patternShift: spout == nil ? 0 : 0.25,
@@ -88,8 +100,20 @@ final class PotteryModel {
     /// 高足的高度：壺身往上墊高這麼多（沒有高足是 0）
     var stemHeight: Float { stem?.height ?? 0 }
 
-    /// 整件的高度（高足＋壺身），相機要看的範圍
-    var totalHeight: Float { stemHeight + height }
+    /// 實際的杯壁厚度：玻璃最多 3 mm
+    var wallThickness: Float { finish == .glass ? min(wall, 0.003) : wall }
+
+    /// 坐在杯托上的地方的半徑：有高足是杯腳的外緣，否則是壺身底部
+    var saucerContactRadius: Float { stemCurve?.anchors.first?.point.x ?? radii[0] }
+
+    /// 杯托的盤心有多高：高足（或壺身）坐在這個高度上（沒有杯托是 0）
+    var saucerSeat: Float { saucer?.seat(cupRadius: saucerContactRadius, wall: wallThickness) ?? 0 }
+
+    /// 壺身底部離轉盤多高（杯托＋高足）
+    var bodyBase: Float { saucerSeat + stemHeight }
+
+    /// 整件的高度（杯托＋高足＋壺身），相機要看的範圍
+    var totalHeight: Float { bodyBase + height }
 
     /// 現在正在拉的是高足的曲線
     var isEditingStem: Bool { editTarget == .stem && stem != nil }
@@ -98,7 +122,7 @@ final class PotteryModel {
     var stemCurve: ProfileCurve? { stem?.resolved(bottomRadius: radii[0]) }
 
     /// 正在拉的曲線在畫面上要往上移多少：高足從轉盤算起；壺身、蓋子、把手、壺嘴都坐在高足上面
-    var curveBase: Float { isEditingStem ? 0 : stemHeight }
+    var curveBase: Float { isEditingStem ? saucerSeat : bodyBase }
 
     /// 蓋子和壺口怎麼合（沒有蓋子就是 nil）
     var lidFit: LidFit? { lid.map { LidFit(spec: spec, style: $0.style) } }
@@ -177,13 +201,16 @@ final class PotteryModel {
         var spout: Spout?
         var stem: Stem?
         var bands: [Band]
+        var lidBands: [Band]
+        var saucer: Saucer?
+        var wall: Float
     }
 
     var mark: Mark {
         Mark(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass,
              ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp, photo: photo.map(ObjectIdentifier.init),
              profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout, stem: stem,
-             bands: bands)
+             bands: bands, lidBands: lidBands, saucer: saucer, wall: wall)
     }
 
     /// 有改動還沒存。退回到存檔時的樣子就又算沒改動
@@ -219,6 +246,10 @@ final class PotteryModel {
         spout = nil
         stem = nil
         bands = []
+        lidBands = []
+        saucer = nil
+        wall = Self.defaultWall
+        bandPart = .body
         editTarget = .body
         lidOpen = false
         markSaved(name: nil, url: nil)
@@ -247,6 +278,9 @@ final class PotteryModel {
         var spout: Spout?
         var stem: Stem?
         var bands: [Band]
+        var lidBands: [Band]
+        var saucer: Saucer?
+        var wall: Float
     }
 
     private static let historyLimit = 60
@@ -261,7 +295,7 @@ final class PotteryModel {
     private var snapshot: Snapshot {
         Snapshot(radii: radii, glaze: glaze, baseShape: baseShape, twist: twist, pattern: pattern, finish: finish, glass: glass, ridges: ridges,
                  tilesAround: tilesAround, tilesUp: tilesUp, profile: profile, height: height, lid: lid, handle: handle, foot: foot, spout: spout,
-                 stem: stem, bands: bands)
+                 stem: stem, bands: bands, lidBands: lidBands, saucer: saucer, wall: wall)
     }
 
     private func restore(_ s: Snapshot) {
@@ -283,9 +317,13 @@ final class PotteryModel {
         spout = s.spout
         stem = s.stem
         bands = s.bands
+        lidBands = s.lidBands
+        saucer = s.saucer
+        wall = s.wall
         if lid == nil {
             lidOpen = false
             if editTarget == .lid { editTarget = .body }
+            bandPart = .body
         }
         if handle == nil && editTarget == .handle { editTarget = .body }
         if spout == nil && editTarget == .spout { editTarget = .body }
@@ -377,7 +415,8 @@ final class PotteryModel {
                         finish: finish, ridges: ridges, ridgeSeed: ridgeSeed, tilesAround: tilesAround, tilesUp: tilesUp,
                         photo: photo?.jpegData(compressionQuality: 0.85), profile: profile?.anchors, height: height,
                         glassOpacity: glass.opacity, frosted: glass.frosted, lid: lid, handle: handle, foot: foot, spout: spout,
-                        stem: stem, bands: bands.isEmpty ? nil : bands)
+                        stem: stem, bands: bands.isEmpty ? nil : bands, lidBands: lidBands.isEmpty ? nil : lidBands,
+                        saucer: saucer, wallThickness: wall)
     }
 
     /// 載入作品。載入前的樣子進復原紀錄，讀錯檔可以退回；照片不進紀錄（和 setPhoto 一樣）
@@ -417,6 +456,12 @@ final class PotteryModel {
         // 高足和圈足不會同時有（舊版 App 存不出來；保險起見以高足為準）
         if stem != nil { foot = nil }
         bands = (document.bands ?? []).prefix(Band.maxCount).map { $0.validated() }
+        lidBands = lid == nil ? [] : (document.lidBands ?? []).prefix(Band.maxCount).map { $0.validated() }
+        saucer = document.saucer?.validated()
+        // 舊檔沒有杯壁厚度：原本固定 6 mm（玻璃 3 mm，讀進來時一樣會限制在 3 mm）
+        wall = document.wallThickness.map { $0.isFinite ? min(max($0, Self.walls.lowerBound), Self.walls.upperBound) : Self.defaultWall }
+            ?? Self.defaultWall
+        bandPart = .body
         editTarget = .body
         lidOpen = false
         fileName = name
@@ -696,6 +741,8 @@ final class PotteryModel {
             lid = Lid(edge: LidFit(spec: spec, style: .overlay).edge)
         } else {
             lid = nil
+            lidBands = []
+            bandPart = .body
             lidOpen = false
             if editTarget == .lid { editTarget = .body }
         }
@@ -765,6 +812,42 @@ final class PotteryModel {
         guard foot != nil else { return }
         commitStrokeStart()
         foot?.width = min(max(value, 0), 1)
+    }
+
+    // MARK: 杯托
+
+    /// 加上或拿掉杯托。新杯托的直徑依杯底與杯口的大小決定
+    func setSaucerEnabled(_ on: Bool) {
+        guard on != (saucer != nil) else { return }
+        record(snapshot)
+        saucer = on ? Saucer(cupRadius: saucerContactRadius, rimRadius: radii[radii.count - 1]) : nil
+    }
+
+    /// 杯托的直徑、深度、托圈滑桿：拖一次算一步
+    func setSaucerRadius(_ value: Float) {
+        guard saucer != nil else { return }
+        commitStrokeStart()
+        saucer?.radius = min(max(value, Saucer.radii.lowerBound), Saucer.radii.upperBound)
+    }
+
+    func setSaucerDepth(_ value: Float) {
+        guard saucer != nil else { return }
+        commitStrokeStart()
+        saucer?.depth = min(max(value, Saucer.depths.lowerBound), Saucer.depths.upperBound)
+    }
+
+    func setSaucerRing(_ value: Float) {
+        guard saucer != nil else { return }
+        commitStrokeStart()
+        saucer?.ring = min(max(value, 0), 1)
+    }
+
+    // MARK: 杯壁厚度
+
+    /// 杯壁厚度滑桿：拖一次算一步
+    func setWall(_ value: Float) {
+        commitStrokeStart()
+        wall = min(max(value, Self.walls.lowerBound), Self.walls.upperBound)
     }
 
     // MARK: 把手
@@ -929,11 +1012,53 @@ final class PotteryModel {
         return DecorationSpec(bands: resolved, pattern: pattern, glaze: glaze.color.rgb, tilesAround: tilesAround, tilesUp: tilesUp)
     }
 
+    /// 正在改的那一組紋飾：壺身的，或蓋子的（有蓋子而且選了「蓋子」時）
+    private var partBands: [Band] {
+        get { bandPart == .lid && lid != nil ? lidBands : bands }
+        set {
+            if bandPart == .lid && lid != nil { lidBands = newValue } else { bands = newValue }
+        }
+    }
+
+    /// 畫面上列出的紋飾（正在改的那一組）
+    var editingBands: [Band] { partBands }
+
+    /// 蓋子外面的輪廓：從蓋緣沿著直立的一圈往上，再沿著頂面走到中心（和蓋子網格的 v 一致）
+    private var lidSurfaceProfile: [(radius: Float, arc: Float)]? {
+        guard let lid, let fit = lidFit else { return nil }
+        let curve = lid.curve(edge: fit.edge)
+        var points: [SIMD2<Float>] = [[fit.edge, 0], [fit.edge, fit.band]]
+        for segment in curve.segments {
+            for k in 1...20 {
+                let p = segment.point(at: Float(k) / 20)
+                points.append([max(p.x, 0), p.y + fit.band])
+            }
+        }
+        if let last = points.last, last.x > 0.0005 { points.append([0, last.y]) }
+        var result: [(radius: Float, arc: Float)] = []
+        var arc: Float = 0
+        for (i, p) in points.enumerated() {
+            if i > 0 { arc += simd_distance(p, points[i - 1]) }
+            result.append((p.x, arc))
+        }
+        return result
+    }
+
+    /// 蓋子的紋飾資料（蓋子沒有紋飾就是 nil）。蓋子用自己的一張貼圖：v = 0 在蓋緣、1 在蓋頂中心
+    var lidDecoration: DecorationSpec? {
+        guard !lidBands.isEmpty, let profile = lidSurfaceProfile else { return nil }
+        let resolved = lidBands.map { band in
+            ResolvedBand(ornament: band.ornament, ink: band.ink.color(glaze: glaze.color).rgb, metal: band.ink.isMetal,
+                         start: band.start, end: band.end, flipped: band.flipped, repeats: repeats(band, profile: profile))
+        }
+        return DecorationSpec(bands: resolved, pattern: pattern, glaze: glaze.color.rgb, tilesAround: tilesAround, tilesUp: tilesUp)
+    }
+
     /// 加一段紋飾：放在目前最大的空白裡。回傳新那一段的 id（已經滿了就是 nil）
     @discardableResult
     func addBand(_ ornament: Ornament = .keyFret) -> UUID? {
-        guard bands.count < Band.maxCount else { return nil }
-        let sorted = bands.sorted { $0.start < $1.start }
+        guard partBands.count < Band.maxCount else { return nil }
+        let sorted = partBands.sorted { $0.start < $1.start }
         var gap: (start: Float, end: Float) = (0, 0)
         var cursor: Float = 0
         for band in sorted {
@@ -946,57 +1071,59 @@ final class PotteryModel {
         let center: Float = room > 0.02 ? (gap.start + gap.end) / 2 : 0.5
         record(snapshot)
         let band = Band(ornament: ornament, start: center - width / 2, end: center + width / 2).validated()
-        bands.append(band)
+        partBands.append(band)
         return band.id
     }
 
     func removeBand(_ id: UUID) {
-        guard bands.contains(where: { $0.id == id }) else { return }
+        guard partBands.contains(where: { $0.id == id }) else { return }
         record(snapshot)
-        bands.removeAll { $0.id == id }
+        partBands.removeAll { $0.id == id }
     }
 
     /// 換紋樣、顏色、翻轉：點一下算一步
     func updateBand(_ id: UUID, _ change: (inout Band) -> Void) {
-        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
-        var band = bands[i]
+        guard let i = partBands.firstIndex(where: { $0.id == id }) else { return }
+        var band = partBands[i]
         change(&band)
         band = band.validated()
-        guard band != bands[i] else { return }
+        guard band != partBands[i] else { return }
         record(snapshot)
-        bands[i] = band
+        partBands[i] = band
     }
 
     /// 上緣、下緣、疏密滑桿：拖一次算一步。下緣不能超過上緣（至少留一點寬度）
     func setBandStart(_ id: UUID, _ value: Float) {
-        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = partBands.firstIndex(where: { $0.id == id }) else { return }
         commitStrokeStart()
-        bands[i].start = min(max(value, 0), bands[i].end - Band.minWidth)
+        let end = partBands[i].end
+        partBands[i].start = min(max(value, 0), end - Band.minWidth)
     }
 
     func setBandEnd(_ id: UUID, _ value: Float) {
-        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = partBands.firstIndex(where: { $0.id == id }) else { return }
         commitStrokeStart()
-        bands[i].end = max(min(value, 1), bands[i].start + Band.minWidth)
+        let start = partBands[i].start
+        partBands[i].end = max(min(value, 1), start + Band.minWidth)
     }
 
     func setBandDensity(_ id: UUID, _ value: Float) {
-        guard let i = bands.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = partBands.firstIndex(where: { $0.id == id }) else { return }
         commitStrokeStart()
-        bands[i].density = min(max(value, -1), 1)
+        partBands[i].density = min(max(value, -1), 1)
     }
 
     /// 一鍵套用一組紋飾（取代原本的）；整面花紋改成素面，紋飾才清楚
     func applyBands(_ preset: [Band]) {
         record(snapshot)
-        bands = preset.map { $0.validated() }
+        partBands = preset.map { $0.validated() }
         if pattern != .photo && !pattern.isTexture { pattern = .plain }
     }
 
     func clearBands() {
-        guard !bands.isEmpty else { return }
+        guard !partBands.isEmpty else { return }
         record(snapshot)
-        bands = []
+        partBands = []
     }
 
     enum Preset: CaseIterable, Identifiable {

@@ -173,6 +173,15 @@ struct Band: Codable, Equatable, Identifiable {
         ]
     }
 
+    /// 青花的蓋子：蓋緣雙線、蓋面一圈往蓋頂指的蓮瓣、紐下一道線
+    static var blueAndWhiteLid: [Band] {
+        [
+            Band(ornament: .lineDouble, start: 0.0, end: 0.12),
+            Band(ornament: .lotus, start: 0.2, end: 0.62),
+            Band(ornament: .lineSingle, start: 0.8, end: 0.84),
+        ]
+    }
+
     /// 琺瑯彩的高腳杯：杯腳蕉葉、杯身纏枝花與聯珠、口沿描金
     static var enamel: [Band] {
         [

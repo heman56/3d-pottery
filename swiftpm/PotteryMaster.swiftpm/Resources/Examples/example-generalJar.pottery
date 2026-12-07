@@ -99,6 +99,40 @@
   "knobSize": 1.0,
   "style": "overlay"
  },
+ "lidBands": [
+  {
+   "density": 0,
+   "end": 0.06,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lineDouble",
+   "start": 0.0
+  },
+  {
+   "density": 0,
+   "end": 0.5,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lotus",
+   "start": 0.1
+  },
+  {
+   "density": 0,
+   "end": 0.58,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lineSingle",
+   "start": 0.55
+  },
+  {
+   "density": 0,
+   "end": 0.96,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lineSingle",
+   "start": 0.93
+  }
+ ],
  "pattern": "plain",
  "profile": [
   {
@@ -229,5 +263,6 @@
  "tilesAround": 4,
  "tilesUp": 2,
  "twist": 0,
- "version": 1
+ "version": 1,
+ "wallThickness": 0.006
 }

@@ -3,7 +3,7 @@ import simd
 
 /// 把陶器匯出成 glTF 二進位（.glb），可以直接拖進 Blender。
 /// 單位公尺、Y 軸朝上、逆時針為正面，和畫面上的座標一致；外側、內壁、內底是三個材質（三個 primitive）。
-/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手、壺嘴、高足也各是一個物件（node「Handle」「Spout」「Stem」）。
+/// 有蓋子時，蓋子是另一個物件（node「Lid」，蓋在壺口上），在 Blender 裡可以單獨移動；把手、壺嘴、高足、杯托也各是一個物件（node「Handle」「Spout」「Stem」「Saucer」）。
 /// 材質對照：baseColor＝釉色×花紋貼圖，roughness／metallic 依質感，亮釉加 KHR_materials_clearcoat，
 /// 發光用 emissive，拉坯紋是 normalTexture。
 /// 玻璃用 alphaMode BLEND（一般檢視器看得到半透明），再加上 KHR_materials_transmission／ior／volume：
@@ -26,6 +26,12 @@ enum GLBExport {
         var stemCurve: ProfileCurve?
         /// 分段紋飾（有的話，壺身與高足用紋飾的貼圖；蓋子、把手、壺嘴用整面花紋的另一個材質）
         var decoration: DecorationSpec?
+        /// 蓋子的分段紋飾（有的話，蓋子外面用自己的紋飾貼圖）
+        var lidDecoration: DecorationSpec?
+        /// 杯托：杯子（或高足）坐在盤心上，整件往上墊高 saucerSeat
+        var saucer: Saucer?
+        var saucerContact: Float = 0
+        var saucerSeat: Float = 0
         var ridges: Bool
         var ridgeSeed: UInt32 = 0
         var photo: UIImage?
@@ -133,26 +139,31 @@ enum GLBExport {
         if let normalImage { textures.append(["source": normalImage, "sampler": 0]); normalTexture = textures.count - 1 }
 
         // 分段紋飾：和畫面上同一張貼圖（玻璃時不透明度放進 alpha）；有描金時再加金屬／粗糙度貼圖
-        var decoratedTexture: Int?, metalRoughTexture: Int?
-        if let decoration = input.decoration {
+        func decorationTextures(_ decoration: DecorationSpec) -> (color: Int?, metalRough: Int?) {
             let usesPhoto = decoration.pattern == .photo && input.photo != nil
             let base: CGImage? = decoration.pattern == .plain ? nil
                 : usesPhoto ? input.photo.flatMap(PotteryScene.photoImage)
                 : decoration.pattern == .photo ? nil : PotteryScene.patternImage(decoration.pattern)
-            if let images = DecorationRenderer.render(decoration, base: base, baseTiled: usesPhoto || decoration.pattern.isTexture,
-                                                      glassOpacity: isGlass ? input.glass.opacity : nil) {
-                let color = images.opacity.flatMap { withAlpha(images.color, mask: $0) } ?? images.color
-                if let index = addImage(color) {
-                    textures.append(["source": index, "sampler": 0])
-                    decoratedTexture = textures.count - 1
-                }
-                if let metallic = images.metallic, let roughness = images.roughness,
-                   let index = addImage(metalRoughImage(metallic: metallic, roughness: roughness)) {
-                    textures.append(["source": index, "sampler": 0])
-                    metalRoughTexture = textures.count - 1
-                }
+            guard let images = DecorationRenderer.render(decoration, base: base, baseTiled: usesPhoto || decoration.pattern.isTexture,
+                                                         glassOpacity: isGlass ? input.glass.opacity : nil) else { return (nil, nil) }
+            var result: (color: Int?, metalRough: Int?) = (nil, nil)
+            let color = images.opacity.flatMap { withAlpha(images.color, mask: $0) } ?? images.color
+            if let index = addImage(color) {
+                textures.append(["source": index, "sampler": 0])
+                result.color = textures.count - 1
             }
+            if let metallic = images.metallic, let roughness = images.roughness,
+               let index = addImage(metalRoughImage(metallic: metallic, roughness: roughness)) {
+                textures.append(["source": index, "sampler": 0])
+                result.metalRough = textures.count - 1
+            }
+            return result
         }
+        var bodyTextures: (color: Int?, metalRough: Int?) = (nil, nil)
+        if let decoration = input.decoration { bodyTextures = decorationTextures(decoration) }
+        let decoratedTexture = bodyTextures.color, metalRoughTexture = bodyTextures.metalRough
+        var lidTextures: (color: Int?, metalRough: Int?) = (nil, nil)
+        if input.lid != nil, let decoration = input.lidDecoration { lidTextures = decorationTextures(decoration) }
 
         // 材質：0 外側、1 內壁、2 內底
         let glaze = input.glaze.color
@@ -244,15 +255,23 @@ enum GLBExport {
                                     normalTexture: normalTexture, textureAlpha: isGlass, metalRough: metalRoughTexture)
         }
         let parts = decoratedTexture == nil ? 0 : 4
+        // 蓋子有自己的紋飾：再加一個材質給蓋子外面
+        var lidMaterial = parts
+        if let lidColor = lidTextures.color {
+            materials.append(material(name: "LidGlaze", color: .white, finish: input.finish, colorTexture: lidColor,
+                                      normalTexture: normalTexture, textureAlpha: isGlass, metalRough: lidTextures.metalRough))
+            lidMaterial = materials.count - 1
+        }
 
         // 壺身；有蓋子就再加一個物件，蓋在壺口上（蓋子外面用 0 號材質、底下用 1 號，和壺身成套）
         // 有高足時，壺身和蓋子、把手、壺嘴都坐在高足上面（往上移高足的高度）
-        let base = Double(input.stemCurve?.height ?? 0)
+        let seat = Double(input.saucer == nil ? 0 : input.saucerSeat)
+        let base = seat + Double(input.stemCurve?.height ?? 0)
         var meshes: [[String: Any]] = [["name": "Pottery", "primitives": primitives(of: geometry)]]
         var nodes: [[String: Any]] = [["name": "Pottery", "mesh": 0, "translation": [0, base, 0]]]
         if let lid = input.lid {
-            let made = PotteryScene.makeLidGeometry(lid, spec: input.spec)
-            meshes.append(["name": "Lid", "primitives": primitives(of: made.geometry, layerMaterials: [parts, 1, 2])])
+            let made = PotteryScene.makeLidGeometry(lid, spec: input.spec, decorated: lidTextures.color != nil)
+            meshes.append(["name": "Lid", "primitives": primitives(of: made.geometry, layerMaterials: [lidMaterial, 1, 2])])
             nodes.append(["name": "Lid", "mesh": meshes.count - 1, "translation": [0, base + Double(made.fit.seat), 0]])
         }
         if let handle = input.handle, let curve = input.handleCurve {
@@ -267,7 +286,13 @@ enum GLBExport {
         }
         if let curve = input.stemCurve {
             meshes.append(["name": "Stem", "primitives": primitives(of: PotteryScene.makeStemGeometry(curve, spec: input.spec))])
-            nodes.append(["name": "Stem", "mesh": meshes.count - 1])
+            nodes.append(["name": "Stem", "mesh": meshes.count - 1, "translation": [0, seat, 0]])
+        }
+        if let saucer = input.saucer {
+            let geometry = PotteryScene.makeSaucerGeometry(saucer, cupRadius: input.saucerContact, wall: input.spec.wallThickness,
+                                                           sides: input.spec.sides)
+            meshes.append(["name": "Saucer", "primitives": primitives(of: geometry, layerMaterials: [parts])])
+            nodes.append(["name": "Saucer", "mesh": meshes.count - 1])
         }
 
         var root: [String: Any] = [

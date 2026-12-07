@@ -24,9 +24,11 @@ struct FootSpec: Equatable {
 }
 
 extension VesselSpec {
-    /// 內底的高度：底下是實心的。有圈足時，內底要比挖空的地方再高一點
+    /// 內底的高度：底下是實心的，約兩倍杯壁厚（6 mm 的杯壁是 12 mm，和以前一樣）。
+    /// 有圈足時，內底要比挖空的地方再高一個杯壁厚
     var floorHeight: Float {
-        guard let foot else { return 0.012 }
-        return max(0.012, foot.height + 0.006)
+        let solid = max(2 * wallThickness, 0.005)
+        guard let foot else { return solid }
+        return max(solid, foot.height + wallThickness)
     }
 }

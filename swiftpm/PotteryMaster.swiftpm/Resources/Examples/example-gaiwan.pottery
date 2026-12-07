@@ -56,14 +56,14 @@
      0.007150000000000001
     ],
     "point": [
-     0.04404531648212355,
+     0.04775153201295968,
      0.0
     ]
    },
    {
     "corner": false,
     "handleIn": [
-     0.024224924065167956,
+     0.026263342607127826,
      0.0
     ],
     "handleOut": [
@@ -81,6 +81,32 @@
   "knobSize": 1.0,
   "style": "inset"
  },
+ "lidBands": [
+  {
+   "density": 0,
+   "end": 0.2,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lineDouble",
+   "start": 0.14
+  },
+  {
+   "density": 0,
+   "end": 0.64,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lotusScroll",
+   "start": 0.26
+  },
+  {
+   "density": 0,
+   "end": 0.76,
+   "flipped": false,
+   "ink": "cobalt",
+   "ornament": "lineDouble",
+   "start": 0.7
+  }
+ ],
  "pattern": "plain",
  "profile": [
   {
@@ -194,8 +220,14 @@
  ],
  "ridgeSeed": 20261207,
  "ridges": false,
+ "saucer": {
+  "depth": 0.015,
+  "radius": 0.068,
+  "ring": 0.25
+ },
  "tilesAround": 4,
  "tilesUp": 2,
  "twist": 0,
- "version": 1
+ "version": 1,
+ "wallThickness": 0.0025
 }

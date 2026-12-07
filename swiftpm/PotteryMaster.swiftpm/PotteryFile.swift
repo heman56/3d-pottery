@@ -46,6 +46,12 @@ struct PotteryDocument: Codable {
     var stem: Stem?
     /// 分段紋飾（舊檔、沒有紋飾的作品沒有）
     var bands: [Band]?
+    /// 蓋子的分段紋飾（舊檔、蓋子沒有紋飾的作品沒有）
+    var lidBands: [Band]?
+    /// 杯托（舊檔、沒有杯托的作品沒有）
+    var saucer: Saucer?
+    /// 杯壁厚度（公尺）。舊檔沒有，載入時用原本固定的 6 mm
+    var wallThickness: Float?
 
     enum LoadError: LocalizedError {
         case unreadable, newerVersion, badShape

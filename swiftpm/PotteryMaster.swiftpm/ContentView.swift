@@ -79,11 +79,13 @@ struct ContentView: View {
             scene.ridgeSeed = model.ridgeSeed
             scene.setRidges(model.ridges)
             scene.rebuild(model.spec)
-            scene.setLid(model.lid, spec: model.spec)
+            scene.setLid(model.lid, spec: model.spec, decorated: !model.lidBands.isEmpty)
             scene.setHandle(model.handle, curve: model.handleCurve, spec: model.spec)
             scene.setSpout(model.spout, curve: model.spoutCurve, spec: model.spec, holes: model.finish != .glass)
+            updateSaucer()
             scene.setStem(model.stemCurve, spec: model.spec)
             scene.setDecoration(model.decoration)
+            scene.setLidDecoration(model.lidDecoration)
             scene.setFocusHeight(model.height, immediately: true)
             await scene.loadTextures()
             await scene.prepareRidgeSeed(model.nextRidgeSeed)
@@ -99,9 +101,10 @@ struct ContentView: View {
         view
             .onChange(of: model.spec) {
                 scene.rebuild(model.spec)
-                scene.setLid(model.lid, spec: model.spec)
+                scene.setLid(model.lid, spec: model.spec, decorated: !model.lidBands.isEmpty)
                 updateHandle()
                 updateSpout()
+                updateSaucer()
                 updateStem()
             }
             // 拖曳中不移相機，放開時（curveDragEnded）再移
@@ -115,12 +118,17 @@ struct ContentView: View {
     private func withLidObservers<V: View>(_ view: V) -> some View {
         view
             .onChange(of: model.lid) {
-                scene.setLid(model.lid, spec: model.spec)
+                scene.setLid(model.lid, spec: model.spec, decorated: !model.lidBands.isEmpty)
                 updateHandle()   // 提梁要高過蓋子
             }
             .onChange(of: model.handle) { updateHandle() }
             .onChange(of: model.spout) { updateSpout() }
-            .onChange(of: model.stem) { updateStem() }
+            .onChange(of: model.stem) {
+                updateSaucer()   // 杯腳的大小改了，盤心坐的高度也可能改
+                updateStem()
+            }
+            .onChange(of: model.saucer) { updateSaucer() }
+            .onChange(of: model.lidBands.isEmpty) { scene.setLid(model.lid, spec: model.spec, decorated: !model.lidBands.isEmpty) }
             .onChange(of: handleAlignKey) { scene.setHandleEditing(alignDirection) }
             .onChange(of: model.lidOpen) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
             .onChange(of: isEditingLid) { scene.setLidPose(open: model.lidOpen, editing: isEditingLid) }
@@ -137,6 +145,11 @@ struct ContentView: View {
 
     private func updateStem() {
         scene.setStem(model.stemCurve, spec: model.spec, refocus: curveGrab == nil)
+    }
+
+    private func updateSaucer() {
+        scene.setSaucer(model.saucer, cupRadius: model.saucerContactRadius, wall: model.wallThickness,
+                        sides: model.spec.sides, seat: model.saucerSeat)
     }
 
     /// 拉把手、壺嘴的曲線時，轉盤要轉到它的方向停住；換了把手種類（方向不同）也要重轉
@@ -162,6 +175,7 @@ struct ContentView: View {
             .onChange(of: model.finish) { scene.setFinish(model.finish) }
             .onChange(of: model.glass) { scene.setGlass(model.glass) }
             .onChange(of: model.decoration) { scene.setDecoration(model.decoration) }
+            .onChange(of: model.lidDecoration) { scene.setLidDecoration(model.lidDecoration) }
     }
 
     private func withRidgeObservers<V: View>(_ view: V) -> some View {
@@ -358,7 +372,8 @@ struct ContentView: View {
                                             finish: model.finish, glass: model.glass, lid: model.lid,
                                             handle: model.handle, handleCurve: model.handleCurve,
                                             spout: model.spout, spoutCurve: model.spoutCurve, stemCurve: model.stemCurve,
-                                            decoration: model.decoration,
+                                            decoration: model.decoration, lidDecoration: model.lidDecoration,
+                                            saucer: model.saucer, saucerContact: model.saucerContactRadius, saucerSeat: model.saucerSeat,
                                             ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
@@ -563,8 +578,8 @@ struct ContentView: View {
                 case .sculpt where usesCurve:
                     curveDragChanged(value)
                 case .sculpt:
-                    // 有高足時壺身墊高了：手指的高度先扣掉高足，才是壺身上的高度
-                    let base = model.stemHeight
+                    // 有杯托、高足時壺身墊高了：手指的高度先扣掉它們，才是壺身上的高度
+                    let base = model.bodyBase
                     guard !isFiring, !scene.isTooSteepToSculpt,
                           let roughPoint = scene.profilePoint(at: value.location) else { return }
                     let rough = roughPoint - SIMD3<Float>(0, base, 0)
@@ -842,6 +857,7 @@ struct ContentView: View {
                 presetRow
                 baseShapePicker
                 twistRow
+                wallRow
             }
         case .parts:
             partsSection
@@ -849,7 +865,7 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 Picker("花紋", selection: patternPageBinding) {
                     ForEach(PatternPage.allCases) { page in
-                        Text(page == .bands && !model.bands.isEmpty ? page.title + " ✓" : page.title).tag(page)
+                        Text(page == .bands && !(model.bands.isEmpty && model.lidBands.isEmpty) ? page.title + " ✓" : page.title).tag(page)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -898,6 +914,7 @@ struct ContentView: View {
         switch part {
         case .foot: model.foot != nil
         case .stem: model.stem != nil
+        case .saucer: model.saucer != nil
         case .lid: model.lid != nil
         case .handle: model.handle != nil
         case .spout: model.spout != nil
@@ -916,6 +933,7 @@ struct ContentView: View {
             switch menuPart {
             case .foot: footRow
             case .stem: stemRow
+            case .saucer: saucerRows
             case .lid: lidRows
             case .handle: handleRows
             case .spout: spoutRows
@@ -962,6 +980,24 @@ struct ContentView: View {
                 .frame(width: 88, alignment: .leading)
             twistSlider
             twistResetButton
+        }
+    }
+
+    /// 杯壁厚度：2～10 mm，半公釐一格。小杯小碗用薄一點才像瓷器
+    private var wallRow: some View {
+        let mm = Double(model.wall * 1000)
+        let range: ClosedRange<Float> = (PotteryModel.walls.lowerBound * 1000)...(PotteryModel.walls.upperBound * 1000)
+        let step: Float = 0.5
+        return HStack(spacing: 10) {
+            Text(String(format: "杯壁 %.1f mm", mm))
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .foregroundStyle(Self.brown)
+                .frame(width: 104, alignment: .leading)
+            Slider(value: Binding(get: { model.wall * 1000 }, set: { model.setWall($0 / 1000) }),
+                   in: range, step: step) { (editing: Bool) in
+                if editing { model.beginStroke() } else { model.endStroke() }
+            }
+            .tint(Self.brown)
         }
     }
 
@@ -1114,6 +1150,54 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 杯托
+
+    /// 滑桿 0…1 和實際範圍之間換算
+    private static func fraction(_ value: Float, in range: ClosedRange<Float>) -> Float {
+        (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+    }
+
+    private static func value(_ fraction: Float, in range: ClosedRange<Float>) -> Float {
+        range.lowerBound + fraction * (range.upperBound - range.lowerBound)
+    }
+
+    /// 杯托：加不加；加了再調直徑、深度、托圈（0 是沒有托圈）
+    private var saucerRows: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                CapsuleButton(title: "杯托", symbol: model.saucer == nil ? "plus.circle" : "checkmark.circle.fill",
+                              isOn: model.saucer != nil) {
+                    model.setSaucerEnabled(model.saucer == nil)
+                }
+                .fixedSize()
+                if let saucer = model.saucer {
+                    Text(String(format: "直徑 %.1f cm", Double(saucer.radius * 200)))
+                        .font(.system(.subheadline, design: .rounded, weight: .bold))
+                        .foregroundStyle(Self.brown)
+                        .fixedSize()
+                    Slider(value: Binding(get: { Self.fraction(saucer.radius, in: Saucer.radii) },
+                                          set: { model.setSaucerRadius(Self.value($0, in: Saucer.radii)) }), in: 0...1) { (editing: Bool) in
+                        if editing { model.beginStroke() } else { model.endStroke() }
+                    }
+                    .tint(Self.brown)
+                } else {
+                    Text("墊在杯子底下的淺盤，端熱茶不燙手")
+                        .font(.system(.subheadline, design: .rounded))
+                        .foregroundStyle(Self.brown)
+                    Spacer()
+                }
+            }
+            if let saucer = model.saucer {
+                HStack(spacing: 12) {
+                    knobSlider("深度", value: Self.fraction(saucer.depth, in: Saucer.depths)) {
+                        model.setSaucerDepth(Self.value($0, in: Saucer.depths))
+                    }
+                    knobSlider("托圈", value: saucer.ring) { model.setSaucerRing($0) }
+                }
+            }
+        }
+    }
+
     // MARK: 圈足
 
     /// 圈足：加不加；加了再調高度、圈的寬度
@@ -1138,21 +1222,42 @@ struct ContentView: View {
     /// 選到的那一段（退回之後可能不見了）
     private var selectedBandValue: Band? {
         guard let id = selectedBand else { return nil }
-        return model.bands.first { $0.id == id }
+        return model.editingBands.first { $0.id == id }
     }
 
     /// 分段紋飾：上面一排是每一段（口沿的在左邊），加一段、套用一組；選到一段時，下面改它的紋樣、顏色、位置
     private var bandSection: some View {
         VStack(spacing: 8) {
+            if model.lid != nil {
+                Picker("部位", selection: bandPartBinding) {
+                    Text(model.bands.isEmpty ? "壺身" : "壺身 ✓").tag(PotteryModel.BandPart.body)
+                    Text(model.lidBands.isEmpty ? "蓋子" : "蓋子 ✓").tag(PotteryModel.BandPart.lid)
+                }
+                .pickerStyle(.segmented)
+            }
             bandListRow
             if let band = selectedBandValue {
                 bandEditor(band)
             } else {
-                Text(model.bands.isEmpty ? "按「＋」加一段紋飾，或從「套用」選一組" : "點上面的一段來修改")
+                Text(bandHint)
                     .font(.system(.subheadline, design: .rounded))
                     .foregroundStyle(Self.brown)
             }
         }
+    }
+
+    private var editingLidBands: Bool { model.bandPart == .lid && model.lid != nil }
+
+    private var bandHint: String {
+        if !model.editingBands.isEmpty { return "點上面的一段來修改" }
+        return editingLidBands ? "按「＋」在蓋子上加一段紋飾（0% 是蓋緣，100% 是蓋頂）" : "按「＋」加一段紋飾，或從「套用」選一組"
+    }
+
+    private var bandPartBinding: Binding<PotteryModel.BandPart> {
+        Binding<PotteryModel.BandPart>(get: { model.bandPart }, set: {
+            model.bandPart = $0
+            selectedBand = nil
+        })
     }
 
     private var bandListRow: some View {
@@ -1160,7 +1265,7 @@ struct ContentView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     // 由上（口沿）往下（足部）排，和陶器上看到的順序一樣
-                    ForEach(model.bands.sorted { $0.end > $1.end }) { band in
+                    ForEach(model.editingBands.sorted { $0.end > $1.end }) { band in
                         BandChip(band: band, isSelected: band.id == selectedBand) {
                             selectedBand = band.id == selectedBand ? nil : band.id
                         }
@@ -1168,21 +1273,28 @@ struct ContentView: View {
                 }
                 .padding(.vertical, 2)
             }
-            CapsuleButton(title: "", symbol: "plus", isEnabled: model.bands.count < Band.maxCount) {
+            CapsuleButton(title: "", symbol: "plus", isEnabled: model.editingBands.count < Band.maxCount) {
                 selectedBand = model.addBand()
             }
             .fixedSize()
             .accessibilityLabel("加一段紋飾")
             Menu {
-                Button("青花瓷：足部蓮瓣、肩部如意、口沿回紋") {
-                    model.applyBands(Band.blueAndWhite)
-                    selectedBand = nil
+                if !editingLidBands {
+                    Button("青花瓷：足部蓮瓣、肩部如意、口沿回紋") {
+                        model.applyBands(Band.blueAndWhite)
+                        selectedBand = nil
+                    }
+                    Button("琺瑯彩：描金、纏枝花、蕉葉") {
+                        model.applyBands(Band.enamel)
+                        selectedBand = nil
+                    }
+                } else {
+                    Button("青花蓋：蓋緣雙線、蓋面蓮瓣") {
+                        model.applyBands(Band.blueAndWhiteLid)
+                        selectedBand = nil
+                    }
                 }
-                Button("琺瑯彩：描金、纏枝花、蕉葉") {
-                    model.applyBands(Band.enamel)
-                    selectedBand = nil
-                }
-                if !model.bands.isEmpty {
+                if !model.editingBands.isEmpty {
                     Divider()
                     Button("全部清除", role: .destructive) {
                         model.clearBands()
@@ -1630,9 +1742,9 @@ private struct InkButton: View {
     }
 }
 
-/// 「配件」裡的五種配件
+/// 「配件」裡的六種配件
 private enum MenuPart: String, CaseIterable, Identifiable {
-    case foot, stem, lid, handle, spout
+    case foot, stem, saucer, lid, handle, spout
 
     var id: Self { self }
 
@@ -1640,6 +1752,7 @@ private enum MenuPart: String, CaseIterable, Identifiable {
         switch self {
         case .foot: "圈足"
         case .stem: "高足"
+        case .saucer: "杯托"
         case .lid: "蓋子"
         case .handle: "把手"
         case .spout: "壺嘴"

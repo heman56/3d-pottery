@@ -42,6 +42,9 @@ final class PotteryScene {
     /// 高足（杯柄＋杯腳）：放在轉盤上，壺身（pot，連同蓋子、把手、壺嘴）往上墊高 stemHeight
     private let stemEntity = ModelEntity()
     private var stemHeight: Float = 0
+    /// 杯托：放在轉盤上，高足（或壺身）坐在杯托的盤心上（往上墊高 saucerSeat）
+    private let saucerEntity = ModelEntity()
+    private var saucerSeat: Float = 0
     private var darkMaterial = UnlitMaterial(color: UIColor(white: 0.08, alpha: 1))
     /// 最近一次要求的相機高度（陶器高度）；蓋子抬起來時要看得到蓋子
     private var focusHeight: Float = PotteryModel.defaultHeight
@@ -73,6 +76,11 @@ final class PotteryScene {
     private var decoration: DecorationSpec?
     private var decoratedTextures: DecoratedTextures?
     private var decorationGeneration = 0
+    /// 蓋子的分段紋飾：自己一張貼圖（v = 0 在蓋緣、1 在蓋頂），外面的材質另外做
+    private var lidDecoration: DecorationSpec?
+    private var lidDecoratedTextures: DecoratedTextures?
+    private var lidDecorationGeneration = 0
+    private var lidMaterial: any RealityKit.Material = PotteryMaterial.make(color: .brown, finish: .matte, wireframe: false, texture: nil)
     private var decorationBases: [PotteryModel.Pattern: CGImage] = [:]
 
     private struct DecoratedTextures {
@@ -139,7 +147,7 @@ final class PotteryScene {
         turntable.addChild(pot)
         let sortGroup = ModelSortGroup(depthPass: nil)
         // 玻璃從裡畫到外：內底 → 內壁 → 蓋子底下 → 外側 → 蓋子外面
-        let order = [potFloor, potInner, spoutDark, lidUnder, spoutInner, stemEntity, potOuter, spoutOuter, handleEntity, lidOuter]
+        let order = [saucerEntity, potFloor, potInner, spoutDark, lidUnder, spoutInner, stemEntity, potOuter, spoutOuter, handleEntity, lidOuter]
         for (index, layer) in order.enumerated() {
             layer.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(index)))
         }
@@ -149,6 +157,7 @@ final class PotteryScene {
         lid.isEnabled = false
         pot.addChild(lid)
         turntable.addChild(stemEntity)
+        turntable.addChild(saucerEntity)
         root.addChild(turntable)
         root.addChild(lightSource)
 
@@ -185,7 +194,7 @@ final class PotteryScene {
         focusHeight = height
         // 蓋子抬起來時，整個蓋子也要在畫面裡
         let lidHighest = lidFit.map { $0.seat + lidTargetLift + lidTop } ?? 0
-        targetLookAt = [0, (stemHeight + max(height, lidHighest, handleTop, spoutTop)) * 0.4, 0]
+        targetLookAt = [0, (saucerSeat + stemHeight + max(height, lidHighest, handleTop, spoutTop)) * 0.4, 0]
         if immediately {
             lookAt = targetLookAt
             applyCamera()
@@ -368,15 +377,31 @@ final class PotteryScene {
         guard let curve else {
             stemEntity.model = nil
             stemHeight = 0
-            pot.position.y = 0
+            pot.position.y = saucerSeat
             setFocusHeight(focusHeight)
             return
         }
         let geometry = Self.makeStemGeometry(curve, spec: spec)
         stemEntity.model = Self.meshes(from: geometry, layers: 1, name: "stem")[0].map { ModelComponent(mesh: $0, materials: [material]) }
         stemHeight = curve.height
-        pot.position.y = stemHeight
+        pot.position.y = saucerSeat + stemHeight
         if refocus { setFocusHeight(focusHeight) }
+    }
+
+    /// 重新產生杯托（杯托改了，或杯底、杯壁改了）。nil 就拿掉杯托。
+    /// seat：盤心的高度（由 PotteryModel 算好），高足和壺身往上墊高這麼多
+    func setSaucer(_ saucer: Saucer?, cupRadius: Float, wall: Float, sides: Int, seat: Float) {
+        if let saucer {
+            let geometry = Self.makeSaucerGeometry(saucer, cupRadius: cupRadius, wall: wall, sides: sides)
+            saucerEntity.model = Self.meshes(from: geometry, layers: 1, name: "saucer")[0].map { ModelComponent(mesh: $0, materials: [partMaterial]) }
+            saucerSeat = seat
+        } else {
+            saucerEntity.model = nil
+            saucerSeat = 0
+        }
+        stemEntity.position.y = saucerSeat
+        pot.position.y = saucerSeat + stemHeight
+        setFocusHeight(focusHeight)
     }
 
     /// 入窯燒製：約 6 秒。升溫（1.5 秒）→ 高溫火光閃動 → 慢慢降溫。背景跟著變暗，像在窯裡
@@ -496,13 +521,13 @@ final class PotteryScene {
         self.finish = finish
         refreshMaterials()
         // 彩繪玻璃的不透明度貼圖畫在紋飾的貼圖裡：換成或換掉玻璃要重畫
-        if glassChanged && decoration != nil { renderDecoration() }
+        if glassChanged { renderDecorations() }
     }
 
     func setGlass(_ style: GlassStyle) {
         glass = style
         refreshMaterials()
-        if finish == .glass && decoration != nil { renderDecoration() }
+        if finish == .glass { renderDecorations() }
     }
 
     // MARK: 分段紋飾
@@ -511,7 +536,24 @@ final class PotteryScene {
     func setDecoration(_ spec: DecorationSpec?) {
         guard spec != decoration else { return }
         decoration = spec
-        renderDecoration()
+        renderDecoration(lid: false)
+    }
+
+    /// 換上蓋子的分段紋飾（nil 就是素面的蓋子）
+    func setLidDecoration(_ spec: DecorationSpec?) {
+        guard spec != lidDecoration else { return }
+        lidDecoration = spec
+        renderDecoration(lid: true)
+    }
+
+    /// 壺身與蓋子的紋飾都重畫（有的才畫）
+    private func renderDecorations() {
+        if decoration != nil { renderDecoration(lid: false) }
+        if lidDecoration != nil { renderDecoration(lid: true) }
+    }
+
+    private func isCurrentDecoration(_ generation: Int, lid: Bool) -> Bool {
+        generation == (lid ? lidDecorationGeneration : decorationGeneration)
     }
 
     /// 整面花紋的圖（紋飾的底）。照片每次重做；程式畫的花紋與內建紋理留著再用
@@ -524,11 +566,11 @@ final class PotteryScene {
         return image
     }
 
-    private func renderDecoration() {
-        decorationGeneration += 1
-        let generation = decorationGeneration
-        guard let spec = decoration else {
-            decoratedTextures = nil
+    private func renderDecoration(lid isLid: Bool) {
+        if isLid { lidDecorationGeneration += 1 } else { decorationGeneration += 1 }
+        let generation = isLid ? lidDecorationGeneration : decorationGeneration
+        guard let spec = isLid ? lidDecoration : decoration else {
+            if isLid { lidDecoratedTextures = nil } else { decoratedTextures = nil }
             refreshMaterials()
             return
         }
@@ -539,11 +581,11 @@ final class PotteryScene {
         Task {
             // 拖滑桿時會一直改：先等一下，沒有更新的要求才開始畫
             try? await Task.sleep(for: .milliseconds(40))
-            guard generation == decorationGeneration else { return }
+            guard isCurrentDecoration(generation, lid: isLid) else { return }
             let images = await Task.detached(priority: .userInitiated) {
                 DecorationRenderer.render(spec, base: base, baseTiled: tiled, glassOpacity: glassOpacity)
             }.value
-            guard generation == decorationGeneration, let images,
+            guard isCurrentDecoration(generation, lid: isLid), let images,
                   let color = try? await TextureResource(image: images.color, withName: nil, options: .init(semantic: .color)) else { return }
             var textures = DecoratedTextures(color: color)
             if let image = images.metallic {
@@ -555,8 +597,8 @@ final class PotteryScene {
             if let image = images.opacity {
                 textures.opacity = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .raw))
             }
-            guard generation == decorationGeneration else { return }
-            decoratedTextures = textures
+            guard isCurrentDecoration(generation, lid: isLid) else { return }
+            if isLid { lidDecoratedTextures = textures } else { decoratedTextures = textures }
             refreshMaterials()
         }
     }
@@ -607,7 +649,8 @@ final class PotteryScene {
             photoTexture = nil
         }
         refreshMaterials()
-        if decoration?.pattern == .photo { renderDecoration() }
+        if decoration?.pattern == .photo { renderDecoration(lid: false) }
+        if lidDecoration?.pattern == .photo { renderDecoration(lid: true) }
     }
 
     /// 照片整張當作一塊「拼磚」。先重畫一次，把照片的方向（EXIF）轉正；縮到最長邊 1024 以內。
@@ -659,12 +702,20 @@ final class PotteryScene {
                                           normalMap: ridges && !wireframe ? ridgeNormalMap : nil, heat: heat,
                                           glass: glass, opacityMask: mask)
         partMaterial = material
+        lidMaterial = material
         if let decorated = decoratedTextures, decoration != nil, !wireframe {
             // 壺身與高足：紋飾的貼圖本身就有顏色（釉色已經畫進去），色調用白色
             material = PotteryMaterial.make(color: .white, finish: finish, wireframe: false, texture: decorated.color,
                                             normalMap: ridges ? ridgeNormalMap : nil, heat: heat, glass: glass,
                                             opacityMask: isGlass && heat == 0 ? decorated.opacity : nil,
                                             metallicMap: decorated.metallic, roughnessMap: decorated.roughness)
+        }
+        if let decorated = lidDecoratedTextures, lidDecoration != nil, !wireframe {
+            // 蓋子外面：蓋子自己的紋飾貼圖
+            lidMaterial = PotteryMaterial.make(color: .white, finish: finish, wireframe: false, texture: decorated.color,
+                                               normalMap: ridges ? ridgeNormalMap : nil, heat: heat, glass: glass,
+                                               opacityMask: isGlass && heat == 0 ? decorated.opacity : nil,
+                                               metallicMap: decorated.metallic, roughnessMap: decorated.roughness)
         }
         if isGlass {
             // 玻璃：內壁和內底也是同一種玻璃（不畫花紋），才看得穿整件器物
@@ -692,10 +743,11 @@ final class PotteryScene {
         potInner.model?.materials = [interiorMaterial]
         potFloor.model?.materials = [floorMaterial]
         // 蓋子和壺身是成套的：外面同釉色、花紋、質感，底下和壺的內側一樣
-        lidOuter.model?.materials = [partMaterial]
+        lidOuter.model?.materials = [lidMaterial]
         lidUnder.model?.materials = [interiorMaterial]
         handleEntity.model?.materials = [partMaterial]
         stemEntity.model?.materials = [material]
+        saucerEntity.model?.materials = [partMaterial]
         spoutOuter.model?.materials = [partMaterial]
         spoutInner.model?.materials = [interiorMaterial]
         spoutDark.model?.materials = [darkMaterial]
@@ -704,14 +756,15 @@ final class PotteryScene {
     // MARK: 蓋子
 
     /// 重新產生蓋子（蓋子改了，或壺身改了）。nil 就拿掉蓋子
-    func setLid(_ newLid: Lid?, spec: VesselSpec) {
+    /// decorated：蓋子有自己的分段紋飾（UV 改成從蓋緣量到蓋頂，不用照片拼貼的 UV）
+    func setLid(_ newLid: Lid?, spec: VesselSpec, decorated: Bool = false) {
         guard let newLid else {
             lid.isEnabled = false
             lidFit = nil
             setFocusHeight(focusHeight)
             return
         }
-        let made = Self.makeLidGeometry(newLid, spec: spec)
+        let made = Self.makeLidGeometry(newLid, spec: spec, decorated: decorated)
         let meshes = Self.meshes(from: made.geometry, layers: 2, name: "lid")
         lidOuter.model = meshes[0].map { ModelComponent(mesh: $0, materials: []) }
         lidUnder.model = meshes[1].map { ModelComponent(mesh: $0, materials: []) }

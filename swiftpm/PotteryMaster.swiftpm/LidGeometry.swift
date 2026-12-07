@@ -31,7 +31,9 @@ struct MeshBuilder {
 extension PotteryScene {
     /// 蓋子的網格，加上它怎麼合（LidFit）和最高點的高度（從坐落處算起，用來移相機）。
     /// 座標：蓋子自己的 y = 0 在坐落處；面向方向、扭轉角度和口沿一致
-    static func makeLidGeometry(_ lid: Lid, spec: VesselSpec) -> (geometry: VesselGeometry, fit: LidFit, top: Float) {
+    /// decorated：蓋子有分段紋飾。外面的 v 從蓋緣（0）沿表面量到蓋頂中心（1），紐取蓋頂的顏色
+    static func makeLidGeometry(_ lid: Lid, spec: VesselSpec, decorated: Bool = false) -> (geometry: VesselGeometry, fit: LidFit, top: Float) {
+        let tiles = decorated ? nil : spec.tiles
         let fit = LidFit(spec: spec, style: lid.style)
         let curve = lid.curve(edge: fit.edge)
         let edge = fit.edge, band = fit.band
@@ -63,10 +65,11 @@ extension PotteryScene {
         // (1) 外面（上釉、有花紋）：直立的蓋緣 → 頂面 → 頂上的平面（頂端不在中心時）
         var outer: [[SIMD2<Float>]] = [[[edge, 0], [edge, band]], samples.map { [$0.x, $0.y + band] }]
         if topRadius > 0.0005 { outer.append([[topRadius, topY], [0, topY]]) }
-        revolve(outer, columns: columns, twist: spec.twist, tiles: spec.tiles, shift: spec.patternShift, into: &mesh)
+        revolve(outer, columns: columns, twist: spec.twist, tiles: tiles, shift: spec.patternShift, into: &mesh)
 
         // (2) 紐：一律是圓的，和蓋子同一個材質
-        let top = addKnob(lid, edge: edge, base: topY, surfaceHeight: surfaceHeight, twist: spec.twist, into: &mesh)
+        let top = addKnob(lid, edge: edge, base: topY, surfaceHeight: surfaceHeight, twist: spec.twist,
+                          pinnedV: decorated ? 0.999 : nil, into: &mesh)
 
         // (3) 底下（不上釉）：坐在口沿（或承口）上的一圈 → 子口 → 蓋子裡面的天花板
         mesh.material = 1
@@ -84,13 +87,16 @@ extension PotteryScene {
         } else {
             under.append([[0, 0], [edge, 0]])
         }
-        revolve(under, columns: columns, twist: spec.twist, tiles: spec.tiles, shift: spec.patternShift, into: &mesh)
+        revolve(under, columns: columns, twist: spec.twist, tiles: tiles, shift: spec.patternShift, into: &mesh)
         return (mesh.geometry, fit, top)
     }
 
     /// 紐。回傳紐的最高點（蓋子座標）
+    /// pinnedV：有值時紐的 v 都是這個值（蓋子有紋飾時，紐和蓋頂同一個顏色，不會把紋飾整圈印在紐上）
     private static func addKnob(_ lid: Lid, edge: Float, base topY: Float, surfaceHeight: (Float) -> Float,
-                                twist: Float, into mesh: inout MeshBuilder) -> Float {
+                                twist: Float, pinnedV: Float? = nil, into mesh: inout MeshBuilder) -> Float {
+        // 把 v 固定住：arcV 的起點放在很遠的地方，紐本身的長度相對就小到可以忽略
+        let pin: (start: Float, total: Float)? = pinnedV.map { (start: $0 * 1_000_000, total: Float(1_000_000)) }
         let radius = min(max(edge * (0.10 + 0.22 * lid.knobSize), 0.005), 0.045)
         let tall = lid.knobHeight
         let base = topY - 0.002   // 稍微插進蓋子裡，接縫才不會露出來
@@ -109,7 +115,7 @@ extension PotteryScene {
                 let a = start + (Float.pi / 2 - start) * Float(k) / 16
                 return [radius * cos(a), center + radius * sin(a)]
             }
-            revolve([[[neck, base], [neck, base + stem]], arc], columns: circle, twist: 0, tiles: nil, into: &mesh)
+            revolve([[[neck, base], [neck, base + stem]], arc], columns: circle, twist: 0, tiles: nil, arcV: pin, into: &mesh)
             return center + radius
 
         case .post:
@@ -124,7 +130,7 @@ extension PotteryScene {
                 body.append([r - fillet + fillet * cos(a), base + height - fillet + fillet * sin(a)])
             }
             body.append([0, base + height])
-            revolve([[[r * 1.2, base], [r, base + flare]], body], columns: circle, twist: 0, tiles: nil, into: &mesh)
+            revolve([[[r * 1.2, base], [r, base + flare]], body], columns: circle, twist: 0, tiles: nil, arcV: pin, into: &mesh)
             return base + height
 
         case .bridge:
@@ -138,7 +144,7 @@ extension PotteryScene {
                 let phi = Float.pi * Float(k) / 24
                 return along * (-halfSpan * cos(phi)) + SIMD3<Float>(0, foot + (crown - foot) * sin(phi), 0)
             }
-            self.tube(path, radius: tube, binormal: SIMD3<Float>(sin(twist), 0, cos(twist)), into: &mesh)
+            self.tube(path, radius: tube, binormal: SIMD3<Float>(sin(twist), 0, cos(twist)), pinnedV: pinnedV, into: &mesh)
             return crown + tube
         }
     }
@@ -233,7 +239,7 @@ extension PotteryScene {
     }
 
     /// 沿著一條路徑的圓管。binormal：和路徑所在平面垂直的方向
-    static func tube(_ path: [SIMD3<Float>], radius: Float, binormal: SIMD3<Float>, into mesh: inout MeshBuilder) {
+    static func tube(_ path: [SIMD3<Float>], radius: Float, binormal: SIMD3<Float>, pinnedV: Float? = nil, into mesh: inout MeshBuilder) {
         guard path.count >= 2 else { return }
         let sides = 16
         let first = mesh.geometry.positions.count
@@ -245,7 +251,7 @@ extension PotteryScene {
                 let phi = 2 * Float.pi * Float(k) / Float(sides)
                 let direction = n * cos(phi) + b * sin(phi)
                 mesh.vertex(path[j] + direction * radius, normal: direction, tangent: t,
-                            uv: [Float(k) / Float(sides), Float(j) / Float(path.count - 1)])
+                            uv: [Float(k) / Float(sides), pinnedV ?? Float(j) / Float(path.count - 1)])
             }
         }
         let ring = sides + 1

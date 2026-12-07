@@ -62,6 +62,37 @@ def repeats(b, geo, sides):
     return min(max(round(circ / cell * 2 ** b["density"]), 1), 240)
 
 
+def lid_outline(doc, geo):
+    """蓋子外面的輪廓（壺身座標、公尺）：蓋緣 → 直立的一圈 → 頂面到中心；和 LidGeometry / lidSurfaceProfile 一致"""
+    lid = doc["lid"]
+    rs, height, wall, edge = geo["rs"], geo["height"], geo["wall"], geo["edge"]
+    rim_top = height + wall / 2
+    if lid["style"] == "overlay":
+        seat, band = rim_top, max(0.004, wall)
+    else:
+        seat = height - 0.005
+        band = rim_top - seat
+    anchors = [dict(a) for a in lid["anchors"]]
+    k = edge / anchors[0]["point"][0]
+    for a in anchors:
+        a["point"] = [a["point"][0] * k, a["point"][1]]
+        if "handleIn" in a:
+            a["handleIn"] = [a["handleIn"][0] * k, a["handleIn"][1]]
+            a["handleOut"] = [a["handleOut"][0] * k, a["handleOut"][1]]
+    pts = [(edge, seat), (edge, seat + band)]
+    for sgm in segments(anchors):
+        for j in range(1, 21):
+            x, y = bez(sgm, j / 20)
+            pts.append((max(x, 0), seat + band + y))
+    if pts[-1][0] > 0.0005:
+        pts.append((0, pts[-1][1]))
+    arcs = [0.0]
+    for i in range(1, len(pts)):
+        arcs.append(arcs[-1] + math.dist(pts[i], pts[i - 1]))
+    top_y = seat + band + anchors[-1]["point"][1]
+    return pts, arcs, top_y
+
+
 def draw_piece(ex, doc, geo, ornaments):
     W, H = PANEL
     img = np.ones((H, W, 3)) * np.array([0.965, 0.955, 0.94])
@@ -69,6 +100,11 @@ def draw_piece(ex, doc, geo, ornaments):
     cx = W // 2
     glaze = np.array(GLAZE[doc["glaze"]])
     sides = {"circle": 0, "triangle": 3, "square": 4, "hexagon": 6}[doc["baseShape"]]
+    seat = geo.get("seat", 0.0)
+    stem_h = geo["stem_h"]
+    lift = seat            # 高足（或壺身）坐在杯托的盤心上
+    body_lift = seat + stem_h
+    rs, height = geo["rs"], geo["height"]
 
     def to_px(x_m, y_m):
         return cx + x_m * 100 * SCALE, base_y - y_m * 100 * SCALE
@@ -76,20 +112,79 @@ def draw_piece(ex, doc, geo, ornaments):
     def shade(color, n):
         return np.clip(color * (0.55 + 0.45 * n) + 0.18 * n ** 24, 0, 1)
 
-    # 部件（在壺身後面的先畫：把手、壺嘴；蓋子最後）
-    parts = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(parts)
-    col = tuple(int(c * 255 * 0.8) for c in glaze) + (255,)
-    stem_h = geo["stem_h"]
-    rs, height = geo["rs"], geo["height"]
+    def overlay(layer):
+        nonlocal img
+        arr = np.asarray(layer).astype(float) / 255
+        a = arr[..., 3:4]
+        img = img * (1 - a) + arr[..., :3] * a
 
     def bezier_points(anchors):
         pts = []
-        for s in segments(anchors):
+        for sgm in segments(anchors):
             for k in range(25):
-                pts.append(bez(s, k / 24))
+                pts.append(bez(sgm, k / 24))
         return pts
 
+    def tiles_for(bands, profile_pts, profile_arcs):
+        geo_like = {"pts": profile_pts, "arcs": profile_arcs, "total": profile_arcs[-1]}
+        out = {}
+        for b in bands:
+            tile = np.asarray(Image.open(ornaments / f"ornament-{FILE[b['ornament']]}.png").convert("L")).astype(float) / 255
+            out[id(b)] = (tile, repeats(b, geo_like, sides))
+        return out
+
+    def paint(pts, arcs, bands, dy, twist=0.0, twist_from=0.0, twist_h=1.0):
+        """沿著 y 單調的輪廓逐列畫：每一點的半徑、沿表面的比例 v，貼上紋飾（看得到的半圈）"""
+        ys = np.array([p[1] for p in pts]) + dy
+        xs = np.array([p[0] for p in pts])
+        ar = np.array(arcs)
+        total = ar[-1]
+        tiles = tiles_for(bands, pts, arcs)
+        for row in range(H):
+            y = (base_y - row) / (100 * SCALE)
+            if y < ys[0] or y > ys[-1]:
+                continue
+            r = float(np.interp(y, ys, xs))
+            v = float(np.interp(y, ys, ar)) / total
+            half = int(r * 100 * SCALE)
+            if half < 1:
+                continue
+            px = np.arange(-half, half + 1)
+            theta = np.arcsin(np.clip(px / (r * 100 * SCALE), -1, 1))
+            n = np.cos(theta)
+            u = theta / (2 * math.pi) + 0.5
+            if twist and y > twist_from:
+                u = u + twist * (y - twist_from) / twist_h / (2 * math.pi)
+            color = np.tile(glaze, (len(px), 1))
+            for b in bands:
+                if b["start"] <= v <= b["end"]:
+                    tile, n_rep = tiles[id(b)]
+                    th, tw = tile.shape
+                    fy = (b["end"] - v) / (b["end"] - b["start"])
+                    if b["flipped"]:
+                        fy = 1 - fy
+                    ty = min(int(fy * th), th - 1)
+                    tx = ((u * n_rep) % 1 * tw).astype(int) % tw
+                    alpha = tile[ty, tx][:, None]
+                    color = color * (1 - alpha) + np.array(INK[b["ink"]]) * alpha
+            img[row, cx - half:cx + half + 1] = shade(color, n[:, None])
+
+    # (1) 杯托（最下面）
+    if "saucer" in doc:
+        from make_examples import saucer_outlines
+        t = min(max(geo["wall"], 0.002), 0.006)
+        outer, top = saucer_outlines(doc["saucer"], t)
+        poly = [(0, 0)] + outer + list(reversed(top)) + [(0, top[0][1])]
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        sc = tuple(int(c * 255 * 0.9) for c in glaze) + (255,)
+        d.polygon([to_px(x, y) for x, y in poly] + [to_px(-x, y) for x, y in reversed(poly)], fill=sc)
+        overlay(layer)
+
+    # (2) 把手、壺嘴（在壺身後面）
+    parts = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(parts)
+    col = tuple(int(c * 255 * 0.8) for c in glaze) + (255,)
     if "handle" in doc:
         h = doc["handle"]
         r = 0.003 + 0.006 * h["thickness"]
@@ -101,109 +196,51 @@ def draw_piece(ex, doc, geo, ornaments):
                 y = anchors[i]["point"][1]
                 anchors[i]["point"] = [radius_at(rs, height, y), y]
         pts = bezier_points(anchors)
-        sidesigns = (-1, 1) if h["kind"] in ("bail", "ears") else (-1,)
-        for sgn in sidesigns:
-            line = [to_px(sgn * x, y + stem_h) for x, y in pts]
-            pd.line(line, fill=col, width=max(int(2 * r * 100 * SCALE), 2), joint="curve")
+        for sgn in ((-1, 1) if h["kind"] in ("bail", "ears") else (-1,)):
+            pd.line([to_px(sgn * x, y + body_lift) for x, y in pts], fill=col,
+                    width=max(int(2 * r * 100 * SCALE), 2), joint="curve")
     if "spout" in doc:
-        s = doc["spout"]
-        anchors = [dict(a) for a in s["anchors"]]
+        sp = doc["spout"]
+        anchors = [dict(a) for a in sp["anchors"]]
         y = anchors[0]["point"][1]
         anchors[0]["point"] = [radius_at(rs, height, y), y]
         pts = bezier_points(anchors)
-        rb, rt = 0.006 + 0.010 * s["thickness"], min(0.003 + 0.005 * s["tip"], 0.006 + 0.010 * s["thickness"])
+        rb = 0.006 + 0.010 * sp["thickness"]
+        rt = min(0.003 + 0.005 * sp["tip"], rb)
         for k, (x, y) in enumerate(pts):
-            t = k / (len(pts) - 1)
-            rr = (rb + (rt - rb) * t) * 100 * SCALE
-            px, py = to_px(x, y + stem_h)
+            rr = (rb + (rt - rb) * k / (len(pts) - 1)) * 100 * SCALE
+            px, py = to_px(x, y + body_lift)
             pd.ellipse([px - rr, py - rr, px + rr, py + rr], fill=col)
-    behind = np.asarray(parts).astype(float) / 255
-    a = behind[..., 3:4]
-    img = img * (1 - a) + behind[..., :3] * a
+    overlay(parts)
 
-    # 壺身＋高足：逐列算半徑，逐點算紋飾
-    pts, arcs, total = geo["pts"], geo["arcs"], geo["total"]
-    ys = np.array([p[1] for p in pts])
-    xs = np.array([p[0] for p in pts])
-    ar = np.array(arcs)
-    tiles = {}
-    bands = doc.get("bands", [])
-    for b in bands:
-        tile = np.asarray(Image.open(ornaments / f"ornament-{FILE[b['ornament']]}.png").convert("L")).astype(float) / 255
-        tiles[id(b)] = (tile, repeats(b, geo, sides))
-    top_y = ys[-1]
-    for row in range(H):
-        y = (base_y - row) / (100 * SCALE)
-        if y < 0 or y > top_y:
-            continue
-        r = float(np.interp(y, ys, xs))
-        v = float(np.interp(y, ys, ar)) / total
-        half = int(r * 100 * SCALE)
-        if half < 1:
-            continue
-        px = np.arange(-half, half + 1)
-        sx = np.clip(px / (r * 100 * SCALE), -1, 1)
-        theta = np.arcsin(sx)
-        n = np.cos(theta)
-        u = theta / (2 * math.pi) + 0.5 + doc["twist"] * (y - stem_h) / max(height, 1e-6) / (2 * math.pi) * (y > stem_h)
-        color = np.tile(glaze, (len(px), 1))
-        for b in bands:
-            if b["start"] <= v <= b["end"]:
-                tile, n_rep = tiles[id(b)]
-                th, tw = tile.shape
-                fy = (b["end"] - v) / (b["end"] - b["start"])
-                if b["flipped"]:
-                    fy = 1 - fy
-                ty = min(int(fy * th), th - 1)
-                tx = ((u * n_rep) % 1 * tw).astype(int) % tw
-                alpha = tile[ty, tx][:, None]
-                color = color * (1 - alpha) + np.array(INK[b["ink"]]) * alpha
-        img[row, cx - half:cx + half + 1] = shade(color, n[:, None])
+    # (3) 高足＋壺身
+    paint(geo["pts"], geo["arcs"], doc.get("bands", []), lift, doc["twist"], body_lift, max(height, 1e-6))
 
-    # 蓋子
+    # (4) 蓋子（含紋飾）與紐
     if "lid" in doc:
         lid = doc["lid"]
-        top_r = rs[-1]
-        wall = geo["wall"]
-        rim_top = height + wall / 2
-        edge = geo["edge"]
-        if lid["style"] == "overlay":
-            seat, band = rim_top, max(0.004, wall)
-        else:
-            seat = height - 0.005
-            band = rim_top - seat
-        anchors = [dict(a) for a in lid["anchors"]]
-        k = edge / anchors[0]["point"][0]
-        for a in anchors:
-            a["point"] = [a["point"][0] * k, a["point"][1]]
-            if "handleIn" in a:
-                a["handleIn"] = [a["handleIn"][0] * k, a["handleIn"][1]]
-                a["handleOut"] = [a["handleOut"][0] * k, a["handleOut"][1]]
-        curve = bezier_points(anchors)
-        outline = [(edge, seat), (edge, seat + band)] + [(x, seat + band + y) for x, y in curve]
-        poly = [to_px(x, y + stem_h) for x, y in outline] + [to_px(-x, y + stem_h) for x, y in reversed(outline)]
-        lidimg = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(lidimg)
+        pts, arcs, top_y = lid_outline(doc, geo)
+        paint(pts, arcs, doc.get("lidBands", []), body_lift)
+        knob_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        kd = ImageDraw.Draw(knob_layer)
         lc = tuple(int(c * 255 * 0.92) for c in glaze) + (255,)
-        ld.polygon(poly, fill=lc)
-        topY = seat + band + anchors[-1]["point"][1]
+        edge = geo["edge"]
         kr = min(max(edge * (0.10 + 0.22 * lid["knobSize"]), 0.005), 0.045)
-        base = topY - 0.002
+        base = top_y - 0.002
         if lid["knob"] == "ball":
             neck = kr * 0.5
             cyy = base + kr * (0.15 + 0.9 * lid["knobHeight"]) + math.sqrt(kr * kr - neck * neck)
-            px, py = to_px(0, cyy + stem_h)
+            px, py = to_px(0, cyy + body_lift)
             rr = kr * 100 * SCALE
-            ld.rectangle([px - neck * 100 * SCALE, py, px + neck * 100 * SCALE, to_px(0, base + stem_h)[1]], fill=lc)
-            ld.ellipse([px - rr, py - rr, px + rr, py + rr], fill=lc)
+            kd.rectangle([px - neck * 100 * SCALE, py, px + neck * 100 * SCALE, to_px(0, base + body_lift)[1]], fill=lc)
+            kd.ellipse([px - rr, py - rr, px + rr, py + rr], fill=lc)
         elif lid["knob"] == "post":
+            r = kr * 0.75
             hh = kr * (0.8 + 2.2 * lid["knobHeight"])
-            x0, y0 = to_px(-kr, base + hh + stem_h)
-            x1, y1 = to_px(kr, base + stem_h)
-            ld.rectangle([x0, y0, x1, y1], fill=lc)
-        la = np.asarray(lidimg).astype(float) / 255
-        a = la[..., 3:4]
-        img = img * (1 - a) + la[..., :3] * a
+            x0, y0 = to_px(-r, base + hh + body_lift)
+            x1, y1 = to_px(r, base + body_lift)
+            kd.rectangle([x0, y0, x1, y1], fill=lc)
+        overlay(knob_layer)
 
     out = Image.fromarray((img * 255).astype(np.uint8))
     d = ImageDraw.Draw(out)
@@ -214,7 +251,7 @@ def draw_piece(ex, doc, geo, ornaments):
             break
         d.line([(10, yy), (18, yy)], fill=(120, 110, 100))
         d.text((20, yy - 6), f"{cm}", fill=(120, 110, 100))
-    d.text((10, 8), ex["key"], fill=(60, 40, 30))
+    d.text((10, 8), f"{ex['key']}  wall {ex.get('wall', 6)} mm", fill=(60, 40, 30))
     return out
 
 
