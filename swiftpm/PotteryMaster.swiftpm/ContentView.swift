@@ -387,13 +387,7 @@ struct ContentView: View {
             Button("另存新檔…", systemImage: "square.and.arrow.down.on.square") { saveAs() }
             Divider()
             Button("匯出 3D 模型（.glb）", systemImage: "cube") {
-                let input = GLBExport.Input(spec: model.spec, glaze: model.glaze, pattern: model.pattern,
-                                            finish: model.finish, glass: model.glass, lid: model.lid,
-                                            handle: model.handle, handleCurve: model.handleCurve,
-                                            spout: model.spout, spoutCurve: model.spoutCurve, stemCurve: model.stemCurve,
-                                            decoration: model.decoration, lidDecoration: model.lidDecoration,
-                                            saucer: model.saucer, saucerContact: model.saucerContactRadius, saucerSeat: model.saucerSeat,
-                                            ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
+                let input = GLBExport.input(for: model)
                 guard let data = GLBExport.make(input) else {
                     fileMessage = "匯出失敗。"
                     return

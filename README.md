@@ -16,7 +16,8 @@
 | `Resources/` | 環境光 HDRI 與素材授權說明 |
 | `project.yml` | XcodeGen 設定，產生 `PotteryMaster.xcodeproj` |
 | `swiftpm/PotteryMaster.swiftpm` | Swift Playgrounds 版本，程式碼從 `Sources/` 同步 |
-| `tools/` | 同步、打包、離屏渲染測試的腳本 |
+| `tools/` | 同步、打包、命令列工具、離屏渲染測試的腳本 |
+| `examples/` | 作品範例（.pottery 與匯出的 .glb／.usdz），給大家參考 |
 | `docs/` | 操作手冊、學生說明 |
 
 ## 開發（Mac）
@@ -28,6 +29,20 @@
 ```
 
 需要 Xcode 16 以上與 [XcodeGen](https://github.com/yonaskolb/XcodeGen)。
+
+## 命令列工具（Mac）
+
+不開 App，直接批次處理作品檔。第一次執行（或 `Sources/` 改過之後）會先花 1～2 分鐘編譯。
+
+```bash
+tools/pottery validate examples                    # 檢查作品檔：讀不讀得懂、哪些數值會被調整，並列出尺寸與配件
+tools/pottery export examples -o out               # 每個 .pottery 匯出一個 .glb（和 App 的「匯出 3D 模型」相同）
+tools/pottery export examples -o out --usdz        # 再用 Blender 轉成 .usdz（給 AR 快速查看）
+tools/glb2usdz.sh 作品.glb [更多…] [-o 資料夾]       # 只把 .glb 轉成 .usdz
+```
+
+- 命令列工具直接編譯 `Sources/` 裡 App 的程式，讀檔、匯出都和 App 走同一段程式碼，所以結果一樣。
+- 轉 .usdz 需要安裝 [Blender](https://www.blender.org)（4.5 LTS 測過）；不在 `/Applications` 時用 `BLENDER=/路徑/Blender` 指定。
 
 ## 授權
 

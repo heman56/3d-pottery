@@ -1,0 +1,52 @@
+#!/bin/bash
+# 製陶大師命令列工具：第一次執行（或 Sources/ 改過之後）會先編譯，再執行。
+#   tools/pottery export Resources/Examples -o /tmp/glb --usdz
+#   tools/pottery validate 作品.pottery
+#   tools/pottery help
+#
+# 以 Mac Catalyst 的方式編譯 App 的 Sources/（除了 App 進入點），所以和 App 用的是同一份程式。
+# 執行檔在 build/cli/pottery，旁邊連結 App 的貼圖、紋樣、範例（Bundle.main 從這裡找）。
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/build/cli"
+BIN="$OUT/pottery"
+
+sources() { ls "$ROOT"/Sources/*.swift | grep -v PotteryMasterApp.swift; echo "$ROOT/tools/cli/main.swift"; }
+
+needs_build() {
+  [ ! -x "$BIN" ] && return 0
+  for f in $(sources) "$0"; do [ "$f" -nt "$BIN" ] && return 0; done
+  return 1
+}
+
+if needs_build; then
+  echo "編譯命令列工具（約 1～2 分鐘）…" >&2
+  mkdir -p "$OUT"
+  SDK="$(xcrun --show-sdk-path --sdk macosx)"
+  ARCH="$(uname -m)"
+  # shellcheck disable=SC2046
+  swiftc -O -swift-version 5 -target "$ARCH-apple-ios18.0-macabi" -sdk "$SDK" \
+    -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks" \
+    -L "$SDK/System/iOSSupport/usr/lib/swift" \
+    -module-name PotteryCLI -o "$BIN" $(sources) >&2
+  for d in Textures Ornaments Examples; do ln -sfn "$ROOT/Resources/$d" "$OUT/$d"; done
+  ln -sf "$ROOT/Resources/brown_photostudio_03_1k.hdr" "$OUT/brown_photostudio_03_1k.hdr"
+fi
+
+# export --usdz：先匯出 .glb，再把成功的那些交給 Blender（Mac Catalyst 的執行檔不能自己叫別的程式）
+if [ "${1:-}" = "export" ] && printf '%s\n' "$@" | grep -qx -- "--usdz"; then
+  args=()
+  for a in "$@"; do [ "$a" = "--usdz" ] || args+=("$a"); done
+  LOG="$(mktemp)"
+  status=0
+  "$BIN" "${args[@]}" | tee "$LOG" || status=$?
+  glbs=()
+  while IFS= read -r line; do glbs+=("$line"); done < <(sed -n 's/^✓ \(.*\.glb\)（[^（]*）$/\1/p' "$LOG")
+  rm -f "$LOG"
+  if [ ${#glbs[@]} -gt 0 ]; then
+    echo "轉成 .usdz…"
+    "$ROOT/tools/glb2usdz.sh" "${glbs[@]}" || status=1
+  fi
+  exit $status
+fi
+exec "$BIN" "$@"

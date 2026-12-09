@@ -37,6 +37,17 @@ enum GLBExport {
         var photo: UIImage?
     }
 
+    /// 依目前的作品準備匯出資料。App 的「匯出 .glb」和命令列工具（tools/cli）都用這裡，兩邊的結果才會一樣
+    static func input(for model: PotteryModel) -> Input {
+        Input(spec: model.spec, glaze: model.glaze, pattern: model.pattern,
+              finish: model.finish, glass: model.glass, lid: model.lid,
+              handle: model.handle, handleCurve: model.handleCurve,
+              spout: model.spout, spoutCurve: model.spoutCurve, stemCurve: model.stemCurve,
+              decoration: model.decoration, lidDecoration: model.lidDecoration,
+              saucer: model.saucer, saucerContact: model.saucerContactRadius, saucerSeat: model.saucerSeat,
+              ridges: model.ridges, ridgeSeed: model.ridgeSeed, photo: model.photo)
+    }
+
     /// 彩繪玻璃的顏色貼圖：花紋的顏色，加上不透明度當 alpha（和畫面上的不透明度貼圖相同）
     static func stainedGlassImage(_ pattern: PotteryModel.Pattern, opacity: Float) -> CGImage? {
         guard let color = PotteryScene.patternImage(pattern), let mask = PotteryScene.stainedGlassMask(pattern, opacity: opacity) else { return nil }
