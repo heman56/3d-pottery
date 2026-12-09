@@ -14,6 +14,8 @@ tools/pottery render 我的茶壺.pottery        # 渲染預覽圖（我的茶�
 tools/pottery export 我的茶壺.pottery --usdz # 匯出 .glb，再轉成 .usdz
 ```
 
+也可以透過 [MCP 伺服器](mcp.md) 請 AI 直接建立作品（`create_pottery` 會自動做完上面這些步驟並回傳預覽圖）。
+
 一把最精簡的茶壺（`normalize` 之後 App 就打得開）：
 
 ```json
