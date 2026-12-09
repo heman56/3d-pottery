@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/cli"
 BIN="$OUT/pottery"
 
-sources() { ls "$ROOT"/Sources/*.swift | grep -v PotteryMasterApp.swift; echo "$ROOT/tools/cli/main.swift"; }
+sources() { ls "$ROOT"/Sources/*.swift | grep -v PotteryMasterApp.swift; ls "$ROOT"/tools/cli/*.swift; }
 
 needs_build() {
   [ ! -x "$BIN" ] && return 0

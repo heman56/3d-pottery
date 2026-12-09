@@ -440,6 +440,38 @@ final class PotteryScene {
         refreshMaterials()
     }
 
+    // MARK: 離屏渲染（命令列工具的預覽圖，見 tools/cli）
+
+    /// 還在背景畫的貼圖（紋飾、彩繪玻璃）有幾張。離屏渲染要等到 0 才拍
+    private(set) var pendingTasks = 0
+
+    /// 拍預覽圖用的相機（離屏渲染時交給 RealityRenderer）
+    var renderCamera: PerspectiveCamera { camera }
+
+    /// 陶器本身（含配件、高足、杯托，不含轉盤）的範圍
+    var vesselBounds: BoundingBox {
+        [pot, stemEntity, saucerEntity].map { $0.visualBounds(relativeTo: nil) }.reduce(BoundingBox.empty) { $0.union($1) }
+    }
+
+    /// 轉盤停在 angle、相機直接就位（沒有動畫）。lookAt 是相機看的點，fov 是垂直視角（度）
+    func freeze(turntable angle: Float, camera pose: CameraPose, lookAt target: SIMD3<Float>, fov: Float) {
+        spinTarget = 0
+        spinSpeed = 0
+        turntableAngle = angle
+        turntable.orientation = simd_quatf(angle: angle, axis: [0, 1, 0])
+        targetPose = pose
+        currentPose = pose
+        targetLookAt = target
+        lookAt = target
+        camera.camera.fieldOfViewOrientation = .vertical
+        camera.camera.fieldOfViewInDegrees = fov
+        verticalFov = fov * .pi / 180
+        viewHeight = 0
+        applyCamera()
+        // 背景板是不受光的米色，離屏渲染時顏色會被算暗；改用 RealityRenderer 的背景色
+        backdrop.isEnabled = false
+    }
+
     func start(in content: RealityViewCameraContent) {
         self.content = content
         spin = content.subscribe(to: SceneEvents.Update.self) { [weak self] event in
@@ -578,7 +610,9 @@ final class PotteryScene {
         let tiled = usePhoto || spec.pattern.isTexture
         let base = (spec.pattern == .photo && !usePhoto) ? nil : decorationBase(spec.pattern)
         let glassOpacity: Float? = finish == .glass ? glass.opacity : nil
+        pendingTasks += 1
         Task {
+            defer { pendingTasks -= 1 }
             // 拖滑桿時會一直改：先等一下，沒有更新的要求才開始畫
             try? await Task.sleep(for: .milliseconds(40))
             guard isCurrentDecoration(generation, lid: isLid) else { return }
@@ -612,7 +646,9 @@ final class PotteryScene {
         let pattern = self.pattern, opacity = glass.opacity
         let key = Self.maskKey(pattern, opacity)
         if let mask = opacityMasks[key] { return mask }
+        pendingTasks += 1
         Task {
+            defer { pendingTasks -= 1 }
             guard opacityMasks[key] == nil, let image = Self.stainedGlassMask(pattern, opacity: opacity),
                   let texture = try? await TextureResource(image: image, withName: nil, options: .init(semantic: .raw)) else { return }
             if opacityMasks.count > 24 { opacityMasks.removeAll() }   // 拖滑桿會產生很多張，不要一直累積

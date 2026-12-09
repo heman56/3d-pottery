@@ -18,7 +18,7 @@
 | `swiftpm/PotteryMaster.swiftpm` | Swift Playgrounds 版本，程式碼從 `Sources/` 同步 |
 | `tools/` | 同步、打包、命令列工具、離屏渲染測試的腳本 |
 | `examples/` | 作品範例（.pottery 與匯出的 .glb／.usdz），給大家參考 |
-| `docs/` | 操作手冊、學生說明 |
+| `docs/` | 操作手冊、學生說明、[.pottery 格式說明](docs/pottery-format.md) |
 
 ## 開發（Mac）
 
@@ -36,12 +36,15 @@
 
 ```bash
 tools/pottery validate examples                    # 檢查作品檔：讀不讀得懂、哪些數值會被調整，並列出尺寸與配件
+tools/pottery render examples -o out               # 渲染預覽圖（.png），和 App 裡看到的一樣；--view front|side|top|solid、--size 像素
 tools/pottery export examples -o out               # 每個 .pottery 匯出一個 .glb（和 App 的「匯出 3D 模型」相同）
 tools/pottery export examples -o out --usdz        # 再用 Blender 轉成 .usdz（給 AR 快速查看）
+tools/pottery normalize 手寫的作品.pottery          # 補上省略的欄位、由曲線算出 radii，整理成 App 讀得懂的格式
 tools/glb2usdz.sh 作品.glb [更多…] [-o 資料夾]       # 只把 .glb 轉成 .usdz
 ```
 
-- 命令列工具直接編譯 `Sources/` 裡 App 的程式，讀檔、匯出都和 App 走同一段程式碼，所以結果一樣。
+- 命令列工具直接編譯 `Sources/` 裡 App 的程式，讀檔、匯出、渲染都和 App 走同一段程式碼，所以結果一樣。
+- 想用程式或 AI 直接產生作品檔，看 [.pottery 格式說明](docs/pottery-format.md)：只寫形狀和配件，再用 `normalize` 補齊。
 - 轉 .usdz 需要安裝 [Blender](https://www.blender.org)（4.5 LTS 測過）；不在 `/Applications` 時用 `BLENDER=/路徑/Blender` 指定。
 
 ## 授權

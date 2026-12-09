@@ -13,6 +13,11 @@ let usage = """
       沒給 -o 時存在 .pottery 旁邊。加 --usdz 會再用 Blender 轉成 .usdz（由 tools/pottery 處理）。
   pottery validate <作品.pottery 或資料夾…>
       檢查作品檔：能不能讀、哪些數值超出範圍會被調整、哪些欄位不認得，並列出尺寸與配件。
+  pottery render <作品.pottery 或資料夾…> [-o 輸出資料夾] [--view standard|front|side|top|solid] [--size 像素]
+      渲染預覽圖（.png），看起來和 App 裡一樣。預設角度 standard（App 剛開啟時的角度）、1024×1024。
+  pottery normalize <作品.pottery 或資料夾…> [-o 輸出資料夾]
+      整理成 App 讀得懂的標準格式：補上省略的欄位（預設值）、由曲線算出 radii、數值夾回範圍內。
+      沒給 -o 時直接改寫原檔。格式說明見 docs/pottery-format.md。
   pottery help
       顯示這段說明。
 """
@@ -71,7 +76,7 @@ func describe(_ error: DecodingError) -> String {
     }
     switch error {
     case .keyNotFound(let key, let context):
-        return "缺少欄位 \(context.codingPath.isEmpty ? "" : path(context) + ".")\(key.stringValue)"
+        return "缺少欄位 \(context.codingPath.isEmpty ? "" : path(context) + ".")\(key.stringValue)（pottery normalize 可以補上預設值）"
     case .typeMismatch(let type, let context):
         return "\(path(context)) 的型別不對（應該是 \(type)）"
     case .valueNotFound(let type, let context):
@@ -138,7 +143,13 @@ func compare(_ original: Any, _ loaded: Any?, path: String, into notes: inout [S
             compare(item, b[i], path: "\(path)[\(i)]", into: &notes)
         }
     case (_, nil):
-        notes.append("\(path)：不認得或被忽略")
+        if path.contains(".") || path.contains("[") {
+            notes.append("\(path)：不認得或被忽略")
+        } else if knownKeys.contains(path) {
+            notes.append("\(path)：資料不正確，被忽略")
+        } else {
+            notes.append("\(path)：不認得的欄位")
+        }
     case (let a as NSNumber, let b as NSNumber):
         let x = a.doubleValue, y = b.doubleValue
         if abs(x - y) > 1e-4 * max(1, abs(x)) {
@@ -150,6 +161,11 @@ func compare(_ original: Any, _ loaded: Any?, path: String, into notes: inout [S
         notes.append("\(path)：型別和預期的不同")
     }
 }
+
+/// .pottery 最上層的欄位名稱（從 PotteryDocument 的屬性取得）
+let knownKeys: Set<String> = Set(Mirror(reflecting: PotteryDocument(radii: [], baseShape: .circle, twist: 0, glaze: .clay, pattern: .plain,
+                                                                    finish: .matte, ridges: false, tilesAround: 1, tilesUp: 1))
+    .children.compactMap(\.label))
 
 func format(_ value: Double) -> String { String(format: "%.4g", value) }
 
@@ -192,15 +208,65 @@ func cm(_ meters: Float) -> String { String(format: "%.1f cm", meters * 100) }
     return failed == 0 ? 0 : 1
 }
 
+// MARK: render
+
+/// 取出「選項 值」（例如 -o 資料夾），找不到就是 nil；值缺少時回傳空字串
+func takeOption(_ name: String, from args: inout [String]) -> String? {
+    guard let i = args.firstIndex(of: name) else { return nil }
+    guard i + 1 < args.count else { args.remove(at: i); return "" }
+    let value = args[i + 1]
+    args.removeSubrange(i...(i + 1))
+    return value
+}
+
+@MainActor func render(_ args: [String]) async -> Int32 {
+    var args = args
+    let outDir = takeOption("-o", from: &args).map { URL(fileURLWithPath: $0) }
+    let viewName = takeOption("--view", from: &args) ?? PreviewView.standard.rawValue
+    guard let view = PreviewView(rawValue: viewName) else {
+        printError("--view 只能是 \(PreviewView.allCases.map(\.rawValue).joined(separator: "、"))")
+        return 2
+    }
+    let sizeText = takeOption("--size", from: &args) ?? "1024"
+    guard let size = Int(sizeText), (64...4096).contains(size) else {
+        printError("--size 要是 64 到 4096 的整數")
+        return 2
+    }
+    let files = potteryFiles(args)
+    guard !files.isEmpty else { printError(usage); return 2 }
+    if let outDir { try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true) }
+
+    var failed = 0
+    for url in files {
+        let name = url.deletingPathExtension().lastPathComponent
+        let target = (outDir ?? url.deletingLastPathComponent()).appendingPathComponent(name + ".png")
+        do {
+            let model = loadModel(try readDocument(url), name: name)
+            try await renderPreview(model, to: target, view: view, size: size)
+            print("✓ \(target.path)")
+        } catch {
+            failed += 1
+            print("✗ \(url.path)：\(error)")
+        }
+    }
+    return failed == 0 ? 0 : 1
+}
+
 // MARK: main
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-let status: Int32 = MainActor.assumeIsolated {
+Task { @MainActor in
+    let rest = Array(arguments.dropFirst())
+    let status: Int32
     switch arguments.first {
-    case "export": export(Array(arguments.dropFirst()))
-    case "validate": validate(Array(arguments.dropFirst()))
-    case nil, "help", "-h", "--help": { print(usage); return 0 }()
-    default: { printError("不認得的指令：\(arguments[0])\n\n" + usage); return 2 }()
+    case "export": status = export(rest)
+    case "validate": status = validate(rest)
+    case "render": status = await render(rest)
+    case "normalize": status = normalize(rest)
+    case nil, "help", "-h", "--help": print(usage); status = 0
+    default: printError("不認得的指令：\(arguments[0])\n\n" + usage); status = 2
     }
+    exit(status)
 }
-exit(status)
+// RealityKit 的貼圖、渲染要在主執行緒的 run loop 上跑
+RunLoop.main.run()
