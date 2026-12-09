@@ -54,7 +54,9 @@ func fillAnchors(_ value: Any?, path: String, filled: inout [String]) -> Any? {
     part("handle", defaults: jsonObject(Handle(kind: .side, spec: spec, minApex: spec.height)), required: ["kind", "anchors"])
     part("spout", defaults: jsonObject(Spout(kind: .curved, spec: spec)), required: ["kind", "anchors"])
     part("stem", defaults: jsonObject(Stem(kind: .straight, bottomRadius: spec.radii[0])), required: ["kind", "anchors"])
-    part("foot", defaults: jsonObject(Foot()), required: [])
+    // 圈足沒寫 style 是舊檔的「挖足」（和 App 讀檔的規則一樣），預設值跟著樣式走
+    let footStyle = ((doc["foot"] as? [String: Any])?["style"] as? String).flatMap(Foot.Style.init) ?? .carved
+    part("foot", defaults: jsonObject(Foot(style: footStyle, height: footStyle == .ring ? 0.3 : 0.4)), required: [])
     part("saucer", defaults: jsonObject(Saucer(radius: 0.08, depth: 0.016, ring: 0)), required: ["radius"])
 
     let band = jsonObject(Band(ornament: .lineSingle, start: 0, end: 0.1))

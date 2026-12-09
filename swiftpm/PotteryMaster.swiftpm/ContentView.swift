@@ -1273,19 +1273,38 @@ struct ContentView: View {
 
     // MARK: 圈足
 
-    /// 圈足：加不加；加了再調高度、圈的寬度
+    private var footStyleBinding: Binding<Foot.Style> {
+        Binding<Foot.Style>(get: { model.foot?.style ?? .ring }, set: { model.setFootStyle($0) })
+    }
+
+    /// 圈足：加不加、挖足或外加的圈足；加了再調高度、圈的寬度（外加的圈足還有外撇）
     private var footRow: some View {
-        HStack(spacing: 10) {
-            CapsuleButton(title: "圈足", symbol: model.foot == nil ? "plus.circle" : "checkmark.circle.fill",
-                          isOn: model.foot != nil) {
-                model.setFootEnabled(model.foot == nil)
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                CapsuleButton(title: "圈足", symbol: model.foot == nil ? "plus.circle" : "checkmark.circle.fill",
+                              isOn: model.foot != nil) {
+                    model.setFootEnabled(model.foot == nil)
+                }
+                .fixedSize()
+                if model.foot != nil {
+                    Picker("樣式", selection: footStyleBinding) {
+                        ForEach(Foot.Style.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } else {
+                    Spacer()
+                }
             }
-            .fixedSize()
             if let foot = model.foot {
-                knobSlider("高度", value: foot.height) { model.setFootHeight($0) }
-                knobSlider("寬度", value: foot.width) { model.setFootWidth($0) }
-            } else {
-                Spacer()
+                HStack(spacing: 10) {
+                    knobSlider("高度", value: foot.height) { model.setFootHeight($0) }
+                    knobSlider("寬度", value: foot.width) { model.setFootWidth($0) }
+                    if foot.style == .ring {
+                        knobSlider("外撇", value: foot.flare) { model.setFootFlare($0) }
+                    }
+                }
             }
         }
     }

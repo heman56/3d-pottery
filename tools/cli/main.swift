@@ -190,7 +190,7 @@ func cm(_ meters: Float) -> String { String(format: "%.1f cm", meters * 100) }
             if document.profile != nil, model.makeDocument().profile != nil { originalDict["radii"] = nil }
             compare(originalDict, loaded, path: "", into: &notes)
 
-            let parts = [model.foot.map { _ in "圈足" }, model.stem.map { _ in "高足" }, model.lid.map { _ in "蓋子" },
+            let parts = [model.foot.map { $0.style.title }, model.stem.map { _ in "高足" }, model.lid.map { _ in "蓋子" },
                          model.handle.map { _ in "把手" }, model.spout.map { _ in "壺嘴" }, model.saucer.map { _ in "杯托" }]
                 .compactMap { $0 }
             let widest = (model.radii.max() ?? 0) * 2

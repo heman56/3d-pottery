@@ -32,7 +32,7 @@ tools/pottery export 我的茶壺.pottery --usdz # 匯出 .glb，再轉成 .usdz
                       {"point": [0, 0.014], "handleIn": [0.02, 0]}]},
   "handle": {"kind": "side", "anchors": [{"point": [0.05, 0.02]}, {"point": [0.10, 0.045]}, {"point": [0.05, 0.07]}]},
   "spout": {"kind": "curved", "anchors": [{"point": [0.05, 0.025]}, {"point": [0.09, 0.05]}, {"point": [0.11, 0.087]}]},
-  "foot": {}
+  "foot": {"style": "ring"}
 }
 ```
 
@@ -99,10 +99,15 @@ tools/pottery export 我的茶壺.pottery --usdz # 匯出 .glb，再轉成 .usdz
 
 | 欄位 | 範圍 | 說明 |
 |---|---|---|
-| `height` | 0～1（0.4） | 圈足高度：4～16 mm |
-| `width` | 0～1（0.4） | 圈的寬度：4～16 mm（不超過底部半徑的 4 成） |
+| `style` | `ring`／`carved`（省略是 `carved`） | `ring` 外加圈足、`carved` 挖足，見下面 |
+| `height` | 0～1（`ring` 0.3、`carved` 0.4） | 足的高度：`ring` 3～12 mm、`carved` 4～16 mm |
+| `width` | 0～1（0.4） | 著地那一圈的寬度：`ring` 3～10 mm、`carved` 4～16 mm（都不超過底部半徑的 4 成） |
+| `flare` | 0～1（0.3） | 只有 `ring`：往外撇多少，0 是直的，1 著地處比頂端寬 18%（不超過壺身底部） |
 
-`"foot": {}` 就是一個預設的圈足。外側就是壺身輪廓的最底部，底面往上挖空。
+兩種樣式：
+
+- **`ring` 外加圈足**：壺身底下另外接一圈短短的足，頂端比壺身底部內縮 12%，側面看得到一道內收線。整件往上墊高足的高度（`height` 是壺身的高度，不含足）。紫砂壺、杯、罐大多用這種，**做茶壺請用 `{"style": "ring"}`**。
+- **`carved` 挖足**：外側就是壺身輪廓的最底部，只把底面往上挖空，側面看不出來。適合碗、盤。舊檔的圈足沒有 `style`，都是挖足。
 
 ### 高足 `stem`
 

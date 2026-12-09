@@ -118,9 +118,15 @@ extension PotteryScene {
         guard let bottom = samples.first else { return .empty }
         let columns = makeColumns(sides: spec.sides)
         var mesh = MeshBuilder()
-        // 底面：藏在下面，v 固定在 0（花紋的最下緣）
-        revolve([[[0, 0], [bottom.x, 0]]], columns: columns, twist: 0, tiles: spec.tiles, shift: spec.patternShift,
-                arcV: (0, 1e6), into: &mesh)
+        // 底面：藏在下面，v 固定在 0（花紋的最下緣）。
+        // 外加的圈足：底下只有一圈著地，往上是挖空處的內牆，頂端由壺身的外底面蓋住
+        if let inner = spec.ringFootInner, let top = samples.last?.y {
+            revolve([[[inner, 0], [bottom.x, 0]], [[inner, top], [inner, 0]]], columns: columns, twist: 0,
+                    tiles: spec.tiles, shift: spec.patternShift, arcV: (0, 1e6), into: &mesh)
+        } else {
+            revolve([[[0, 0], [bottom.x, 0]]], columns: columns, twist: 0, tiles: spec.tiles, shift: spec.patternShift,
+                    arcV: (0, 1e6), into: &mesh)
+        }
         // 外壁：v 從杯腳外緣沿表面量起，和壺身接在一起
         revolve([samples], columns: columns, twist: 0, tiles: spec.tiles, shift: spec.patternShift,
                 arcV: (0, spec.surfaceLength), into: &mesh)

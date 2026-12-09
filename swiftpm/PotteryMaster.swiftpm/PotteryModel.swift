@@ -91,14 +91,21 @@ final class PotteryModel {
         let tiles = tiled ? TileSpec(around: tilesAround, up: tilesUp) : nil
         return VesselSpec(radii: radii, height: height, sides: baseShape.sides, twist: twist, tiles: tiles,
                           wallThickness: wallThickness, ledge: lid?.style == .inset,
-                          foot: foot?.spec(bottomRadius: radii[0]),
+                          foot: foot?.style == .carved ? foot?.spec(bottomRadius: radii[0]) : nil,
+                          ringFootInner: ringFoot?.inner,
                           // 有壺嘴時，花紋的中心從正面（壺嘴的位置）轉到側面
                           patternShift: spout == nil ? 0 : 0.25,
                           stemHeight: stemHeight, stemLength: stemCurve.map(Stem.outlineLength) ?? 0)
     }
 
-    /// 高足的高度：壺身往上墊高這麼多（沒有高足是 0）
-    var stemHeight: Float { stem?.height ?? 0 }
+    /// 高足（或外加圈足）的高度：壺身往上墊高這麼多（都沒有是 0）
+    var stemHeight: Float { stemCurve?.height ?? 0 }
+
+    /// 外加圈足的尺寸（挖足、沒有圈足是 nil）
+    var ringFoot: RingFoot? {
+        guard let foot, foot.style == .ring, stem == nil else { return nil }
+        return foot.ring(bottomRadius: radii[0])
+    }
 
     /// 實際的杯壁厚度：玻璃最多 3 mm
     var wallThickness: Float { finish == .glass ? min(wall, 0.003) : wall }
@@ -118,8 +125,12 @@ final class PotteryModel {
     /// 現在正在拉的是高足的曲線
     var isEditingStem: Bool { editTarget == .stem && stem != nil }
 
-    /// 高足實際的曲線：最頂的錨點接在壺身底部
-    var stemCurve: ProfileCurve? { stem?.resolved(bottomRadius: radii[0]) }
+    /// 高足實際的曲線：最頂的錨點接在壺身底部。外加圈足也是壺身底下墊高的東西，用同一套（網格、墊高、紋飾、匯出）
+    var stemCurve: ProfileCurve? {
+        if let stem { return stem.resolved(bottomRadius: radii[0]) }
+        guard let foot, foot.style == .ring else { return nil }
+        return foot.ringCurve(bottomRadius: radii[0])
+    }
 
     /// 正在拉的曲線在畫面上要往上移多少：高足從轉盤算起；壺身、蓋子、把手、壺嘴都坐在高足上面
     var curveBase: Float { isEditingStem ? saucerSeat : bodyBase }
@@ -814,6 +825,19 @@ final class PotteryModel {
         foot?.width = min(max(value, 0), 1)
     }
 
+    func setFootFlare(_ value: Float) {
+        guard foot != nil else { return }
+        commitStrokeStart()
+        foot?.flare = min(max(value, 0), 1)
+    }
+
+    /// 挖足／外加圈足：換樣式時高度換成那一種的預設（外加的圈足矮一點）
+    func setFootStyle(_ style: Foot.Style) {
+        guard let foot, foot.style != style else { return }
+        record(snapshot)
+        self.foot = Foot(style: style, height: style == .ring ? 0.3 : 0.4, width: foot.width, flare: foot.flare)
+    }
+
     // MARK: 杯托
 
     /// 加上或拿掉杯托。新杯托的直徑依杯底與杯口的大小決定
@@ -1323,8 +1347,10 @@ struct VesselSpec: Equatable {
     var wallThickness: Float = 0.006
     /// 嵌蓋要在壺口內做一圈承口
     var ledge = false
-    /// 圈足（nil 就是平底）
+    /// 挖足（nil 就是平底，或是外加的圈足）
     var foot: FootSpec?
+    /// 外加圈足挖空處的半徑：高足的網格底下改成一圈著地、中間挖空（nil 是實心的高足底面）
+    var ringFootInner: Float?
     /// 花紋的 u 往後挪多少（一圈是 1）：有壺嘴時把花紋中心轉到側面
     var patternShift: Float = 0
     /// 高足的高度（公尺，沒有高足是 0）：壺身坐在高足上面
