@@ -1,0 +1,228 @@
+{
+  "baseShape" : "square",
+  "finish" : "satin",
+  "foot" : {
+    "flare" : 0.3,
+    "height" : 0.4,
+    "style" : "carved",
+    "width" : 0.4
+  },
+  "frosted" : false,
+  "glassOpacity" : 0.3,
+  "glaze" : "clay",
+  "handle" : {
+    "anchors" : [
+      {
+        "corner" : false,
+        "handleOut" : [
+          0.01,
+          -0
+        ],
+        "point" : [
+          0.064,
+          0.02
+        ]
+      },
+      {
+        "corner" : false,
+        "handleIn" : [
+          -0.001,
+          -0.013
+        ],
+        "handleOut" : [
+          0.001,
+          0.0104
+        ],
+        "point" : [
+          0.084,
+          0.0486
+        ]
+      },
+      {
+        "corner" : false,
+        "handleIn" : [
+          0.011,
+          -0
+        ],
+        "point" : [
+          0.064,
+          0.072
+        ]
+      }
+    ],
+    "kind" : "side",
+    "section" : "flat",
+    "thickness" : 0.45,
+    "width" : 0.5
+  },
+  "height" : 0.088,
+  "lid" : {
+    "anchors" : [
+      {
+        "corner" : false,
+        "handleOut" : [
+          0,
+          0.001
+        ],
+        "point" : [
+          0.046,
+          0
+        ]
+      },
+      {
+        "corner" : false,
+        "handleIn" : [
+          0.0184,
+          0
+        ],
+        "point" : [
+          0,
+          0.004
+        ]
+      }
+    ],
+    "knob" : "post",
+    "knobHeight" : 0.6,
+    "knobSize" : 0.45,
+    "style" : "overlay"
+  },
+  "pattern" : "dryMud",
+  "profile" : [
+    {
+      "corner" : true,
+      "handleIn" : [
+        0,
+        0
+      ],
+      "handleOut" : [
+        0,
+        0.026
+      ],
+      "point" : [
+        0.064,
+        0
+      ]
+    },
+    {
+      "corner" : true,
+      "handleIn" : [
+        0,
+        -0.026
+      ],
+      "handleOut" : [
+        -0.006,
+        0.0033333334
+      ],
+      "point" : [
+        0.064,
+        0.078
+      ]
+    },
+    {
+      "corner" : true,
+      "handleIn" : [
+        0.006,
+        -0.0033333334
+      ],
+      "handleOut" : [
+        0,
+        0
+      ],
+      "point" : [
+        0.046,
+        0.088
+      ]
+    }
+  ],
+  "radii" : [
+    0.064,
+    0.064,
+    0.06400001,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.063999996,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.063999996,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.064,
+    0.062851064,
+    0.05948085,
+    0.056110643,
+    0.052740425,
+    0.04937022,
+    0.046
+  ],
+  "ridgeSeed" : 1134749904,
+  "ridges" : false,
+  "spout" : {
+    "anchors" : [
+      {
+        "corner" : false,
+        "handleOut" : [
+          0.0052,
+          0.003
+        ],
+        "point" : [
+          0.0453,
+          0.05
+        ]
+      },
+      {
+        "corner" : false,
+        "handleIn" : [
+          -0.0096,
+          -0.0148
+        ],
+        "handleOut" : [
+          0,
+          0
+        ],
+        "point" : [
+          0.0693,
+          0.087
+        ]
+      }
+    ],
+    "holes" : "mesh",
+    "kind" : "straight",
+    "thickness" : 0.4,
+    "tip" : 0.35
+  },
+  "tilesAround" : 4,
+  "tilesUp" : 2,
+  "twist" : 0,
+  "version" : 1,
+  "wallThickness" : 0.0035
+}
