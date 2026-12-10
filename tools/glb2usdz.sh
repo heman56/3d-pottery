@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLENDER="${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}"
 if [ ! -x "$BLENDER" ]; then
-  echo "找不到 Blender：$BLENDER（請安裝 Blender，或設定 BLENDER=/路徑/Blender）" >&2
+  echo "找不到 Blender：${BLENDER}（請安裝 Blender，或設定 BLENDER=/路徑/Blender）" >&2
   exit 1
 fi
 "$BLENDER" -b --factory-startup --python "$ROOT/tools/blender/glb2usdz.py" -- "$@" 2>&1 \

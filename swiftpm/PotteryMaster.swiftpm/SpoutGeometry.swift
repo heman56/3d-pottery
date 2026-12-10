@@ -16,6 +16,8 @@ extension PotteryScene {
         let up = SIMD3<Float>(0, 1, 0)
         let planeNormal = simd_normalize(simd_cross(d, up))
         var path = samples.map { d * $0.x + up * $0.y }
+        // 根部先彎成順著壺面法線插進去（alignEnds），根部那一圈才平行於壺面
+        alignEnds(&path, radius: spout.baseRadius * 1.25, start: true, end: false, spec: spec)
         // 根部順著切線往壺裡多伸一段，粗的壺嘴斜斜接上去時，下緣也碰得到壺壁（伸進去的部分會被藏進杯壁）
         let embed = spec.wallThickness + spout.baseRadius
         path.insert(path[0] + simd_normalize(path[0] - path[1]) * embed, at: 0)
@@ -85,7 +87,12 @@ extension PotteryScene {
         }
 
         mesh.material = 0
+        let outerStart = mesh.geometry.positions.count
         tube(from: 0, radius: outerRadius, inward: false)
+        // 根部貼合壺面：第 0 圈（順著切線多伸進去的點）改成從接點那一圈逐點找到壺面，接合線落在壺面上，
+        // 粗的壺嘴斜斜接上去、或接在圓鼓的凸面上，下緣也不會露在壺身外面
+        conformEnd(&mesh.geometry, endRing: outerStart, attachRing: outerStart + sides + 1, count: sides + 1,
+                   axis: path[0] - path[1], reach: 5 * spout.baseRadius + embed, fallback: embed, spec: spec)
         // 嘴口：外壁和內壁之間一道半圓的唇
         let e = path.count - 1
         let ro = outerRadius(e), ri = innerRadius(e)

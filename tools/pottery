@@ -22,6 +22,12 @@ needs_build() {
 if needs_build; then
   echo "編譯命令列工具（約 1～2 分鐘）…" >&2
   mkdir -p "$OUT"
+  # 新版 SDK 的 SwiftUI（@State 等）是巨集，巨集外掛只在 Xcode 裡，Command Line Tools 沒有。
+  # 開發者目錄指向 Command Line Tools 時改用 Xcode 的工具鏈。
+  if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app ] \
+     && [[ "$(xcode-select -p 2>/dev/null)" == /Library/Developer/CommandLineTools* ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  fi
   SDK="$(xcrun --show-sdk-path --sdk macosx)"
   ARCH="$(uname -m)"
   # shellcheck disable=SC2046
@@ -29,9 +35,12 @@ if needs_build; then
     -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks" \
     -L "$SDK/System/iOSSupport/usr/lib/swift" \
     -module-name PotteryCLI -o "$BIN" $(sources) >&2
-  for d in Textures Ornaments Examples; do ln -sfn "$ROOT/Resources/$d" "$OUT/$d"; done
-  ln -sf "$ROOT/Resources/brown_photostudio_03_1k.hdr" "$OUT/brown_photostudio_03_1k.hdr"
 fi
+
+# 執行檔旁邊連結 App 的資源。用相對路徑，每次都檢查，專案搬家之後也不會指到舊位置。
+for r in Textures Ornaments Examples brown_photostudio_03_1k.hdr; do
+  [ "$(readlink "$OUT/$r" 2>/dev/null)" = "../../Resources/$r" ] || ln -sfn "../../Resources/$r" "$OUT/$r"
+done
 
 # export --usdz：先匯出 .glb，再把成功的那些交給 Blender（Mac Catalyst 的執行檔不能自己叫別的程式）
 if [ "${1:-}" = "export" ] && printf '%s\n' "$@" | grep -qx -- "--usdz"; then
