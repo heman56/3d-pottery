@@ -1,0 +1,171 @@
+{
+  "bands" : [
+    {
+      "density" : 0,
+      "end" : 0.8,
+      "flipped" : false,
+      "ink" : "cobalt",
+      "ornament" : "lotusScroll",
+      "start" : 0.35
+    },
+    {
+      "density" : 0,
+      "end" : 0.95,
+      "flipped" : false,
+      "ink" : "cobalt",
+      "ornament" : "lineDouble",
+      "start" : 0.88
+    }
+  ],
+  "baseShape" : "circle",
+  "finish" : "glossy",
+  "foot" : {
+    "flare" : 0.3,
+    "height" : 0.3,
+    "style" : "ring",
+    "width" : 0.4
+  },
+  "frosted" : false,
+  "glassOpacity" : 0.3,
+  "glaze" : "porcelain",
+  "height" : 0.062,
+  "lid" : {
+    "anchors" : [
+      {
+        "corner" : false,
+        "point" : [
+          0.0585,
+          0
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.052,
+          0.008
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.03,
+          0.019
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0,
+          0.024
+        ]
+      }
+    ],
+    "knob" : "ball",
+    "knobHeight" : 0.4,
+    "knobSize" : 0.4,
+    "style" : "overlay"
+  },
+  "lidBands" : [
+    {
+      "density" : 0,
+      "end" : 0.8,
+      "flipped" : false,
+      "ink" : "cobalt",
+      "ornament" : "lotus",
+      "start" : 0.2
+    }
+  ],
+  "pattern" : "plain",
+  "profile" : [
+    {
+      "corner" : false,
+      "point" : [
+        0.02,
+        0
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.04,
+        0.015
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.05,
+        0.04
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.0565,
+        0.062
+      ]
+    }
+  ],
+  "radii" : [
+    0.02,
+    0.02302773,
+    0.025620868,
+    0.027888121,
+    0.029900193,
+    0.031704187,
+    0.03333555,
+    0.034819625,
+    0.036176052,
+    0.037421126,
+    0.03856848,
+    0.039627146,
+    0.04059847,
+    0.04146614,
+    0.04224404,
+    0.04294619,
+    0.043585785,
+    0.044171017,
+    0.04471178,
+    0.045214936,
+    0.04568676,
+    0.046133704,
+    0.046561062,
+    0.046973646,
+    0.047376547,
+    0.047774438,
+    0.04817188,
+    0.04857353,
+    0.0489842,
+    0.049408674,
+    0.049852032,
+    0.05031156,
+    0.05076401,
+    0.051207457,
+    0.05164197,
+    0.052067608,
+    0.052484415,
+    0.05289237,
+    0.053291593,
+    0.053682145,
+    0.054064076,
+    0.054437444,
+    0.05480229,
+    0.055158578,
+    0.055506438,
+    0.055845924,
+    0.0561771,
+    0.0565
+  ],
+  "ridgeSeed" : 478649137,
+  "ridges" : false,
+  "saucer" : {
+    "depth" : 0.012,
+    "radius" : 0.07,
+    "ring" : 0.4
+  },
+  "tilesAround" : 4,
+  "tilesUp" : 2,
+  "twist" : 0,
+  "version" : 1,
+  "wallThickness" : 0.003
+}
