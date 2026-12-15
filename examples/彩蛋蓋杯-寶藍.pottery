@@ -1,0 +1,226 @@
+{
+  "bands" : [
+    {
+      "density" : 0,
+      "end" : 0.82,
+      "flipped" : false,
+      "ink" : "gold",
+      "ornament" : "flowerScroll",
+      "start" : 0.42
+    },
+    {
+      "density" : 0,
+      "end" : 0.95,
+      "flipped" : false,
+      "ink" : "gold",
+      "ornament" : "lineDouble",
+      "start" : 0.88
+    }
+  ],
+  "baseShape" : "circle",
+  "finish" : "enamel",
+  "frosted" : false,
+  "glassOpacity" : 0.3,
+  "glaze" : "blue",
+  "height" : 0.14,
+  "lid" : {
+    "anchors" : [
+      {
+        "corner" : false,
+        "point" : [
+          0.036,
+          0
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.034,
+          0.012
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.02,
+          0.03
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0,
+          0.042
+        ]
+      }
+    ],
+    "knob" : "ball",
+    "knobHeight" : 0.5,
+    "knobSize" : 0.4,
+    "style" : "overlay"
+  },
+  "lidBands" : [
+    {
+      "density" : 0,
+      "end" : 0.4,
+      "flipped" : false,
+      "ink" : "gold",
+      "ornament" : "lineDouble",
+      "start" : 0.2
+    }
+  ],
+  "pattern" : "plain",
+  "profile" : [
+    {
+      "corner" : false,
+      "point" : [
+        0.012,
+        0
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.04,
+        0.025
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.053,
+        0.065
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.05,
+        0.105
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.04,
+        0.13
+      ]
+    },
+    {
+      "corner" : false,
+      "point" : [
+        0.034,
+        0.14
+      ]
+    }
+  ],
+  "radii" : [
+    0.012,
+    0.017363481,
+    0.021898061,
+    0.025799982,
+    0.029197652,
+    0.032182895,
+    0.034820307,
+    0.037160873,
+    0.03924427,
+    0.041101065,
+    0.042757787,
+    0.044240523,
+    0.045569785,
+    0.04676247,
+    0.047832623,
+    0.048790652,
+    0.049647808,
+    0.050412554,
+    0.051090796,
+    0.051690437,
+    0.052215952,
+    0.052672856,
+    0.05306416,
+    0.053353556,
+    0.05352847,
+    0.053597607,
+    0.0535688,
+    0.0534499,
+    0.05324914,
+    0.05297384,
+    0.05263076,
+    0.052227136,
+    0.051770203,
+    0.05126682,
+    0.050723825,
+    0.050148085,
+    0.049491797,
+    0.04863673,
+    0.047600627,
+    0.046413846,
+    0.04510981,
+    0.04372695,
+    0.04230586,
+    0.04088884,
+    0.039499052,
+    0.037934847,
+    0.03611179,
+    0.034
+  ],
+  "ridgeSeed" : 363248528,
+  "ridges" : false,
+  "stem" : {
+    "anchors" : [
+      {
+        "corner" : true,
+        "handleOut" : [
+          0,
+          0.001
+        ],
+        "point" : [
+          0.045,
+          0
+        ]
+      },
+      {
+        "corner" : true,
+        "handleIn" : [
+          0,
+          -0.001
+        ],
+        "handleOut" : [
+          -0.012,
+          0.004
+        ],
+        "point" : [
+          0.045,
+          0.004
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.012,
+          0.02
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.0075,
+          0.045
+        ]
+      },
+      {
+        "corner" : false,
+        "point" : [
+          0.012,
+          0.07
+        ]
+      }
+    ],
+    "kind" : "trumpet"
+  },
+  "tilesAround" : 4,
+  "tilesUp" : 2,
+  "twist" : 0,
+  "version" : 1,
+  "wallThickness" : 0.004
+}
